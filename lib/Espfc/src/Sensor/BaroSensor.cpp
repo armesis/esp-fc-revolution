@@ -29,6 +29,7 @@ int BaroSensor::begin()
   _pressureFilter.begin(FilterConfig(internalFilter, internalCutoff), _model.state.baro.rate);
 
   _altitudeFilter.begin(_model.config.baro.filter, _model.state.baro.rate);
+  _model.state.baro.altitudeIirFilter.begin(FilterConfig(FILTER_PT1, 2), _model.state.baro.rate);
 
   _model.logger.info().log(F("BARO INIT")).log(FPSTR(Device::BaroDevice::getName(_baro->getType()))).log(_baro->getAddress()).log(toGyroRate).log(_model.state.baro.rate).logln(_model.config.baro.filter.freq);
 
@@ -114,7 +115,9 @@ void BaroSensor::updateAltitude()
     _model.state.baro.altitudeBiasSamples--;
     _model.state.baro.altitudeBias += (_model.state.baro.altitudeRaw - _model.state.baro.altitudeBias) * (5.0f / _model.state.baro.rate);
   }
-  _model.state.baro.altitude = _altitudeFilter.update(_model.state.baro.altitudeRaw - _model.state.baro.altitudeBias);
+  const float altitudeBiasCorrected = _model.state.baro.altitudeRaw - _model.state.baro.altitudeBias;
+  _model.state.baro.altitude = _altitudeFilter.update(altitudeBiasCorrected);
+  _model.state.baro.altitudeFiltered = _model.state.baro.altitudeIirFilter.update(altitudeBiasCorrected);
 
   if(_model.config.debug.mode == DEBUG_BARO)
   {

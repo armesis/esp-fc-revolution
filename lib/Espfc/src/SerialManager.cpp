@@ -22,7 +22,7 @@
 namespace Espfc {
 
 SerialManager::SerialManager(Model& model, TelemetryManager& telemetry): _model(model), _current(0), _msp(model), _cli(model), _vtx(model),
-  _telemetry(telemetry), _gps(model)
+  _telemetry(telemetry), _gps(model), _mavlink(model)
 #ifdef ESPFC_SERIAL_SOFT_0_WIFI
   , _wireless(model)
 #endif
@@ -137,6 +137,7 @@ int SerialManager::begin()
 #ifdef ESPFC_SERIAL_SOFT_0_WIFI
   _wireless.begin();
 #endif
+  _mavlink.begin();
 
   return 1;
 }
@@ -168,6 +169,10 @@ int FAST_CODE_ATTR SerialManager::update()
     if(sc.functionMask & SERIAL_FUNCTION_GPS)
     {
       _gps.update();
+    }
+    if(sc.functionMask & SERIAL_FUNCTION_TELEMETRY_MAVLINK)
+    {
+      _mavlink.process(_current, *ss.stream);
     }
   }
 

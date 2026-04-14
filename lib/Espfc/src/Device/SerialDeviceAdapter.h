@@ -88,6 +88,31 @@ template<>
 inline void SerialDeviceAdapter<SerialUSB>::updateBaudRate(int baud) {}
 #endif
 
+#if defined(UNIT_TEST)
+template<>
+inline void SerialDeviceAdapter<Serial_>::updateBaudRate(int baud)
+{
+  _dev.begin(baud);
+}
+
+template<>
+inline size_t SerialDeviceAdapter<Serial_>::readMany(uint8_t * c, size_t l)
+{
+  size_t count = std::min(l, (size_t)available());
+  for(size_t i = 0; i < count; i++)
+  {
+    c[i] = read();
+  }
+  return count;
+}
+
+template<>
+inline SerialDeviceAdapter<Serial_>::operator bool() const
+{
+  return true;
+}
+#endif
+
 }
 
 }

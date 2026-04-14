@@ -1,0 +1,308 @@
+# ESP-FC SITL Notebook
+
+This file is a running engineering log for the ESP-FC SITL bring-up.
+It is intended to be reusable later for a blog post or video walkthrough.
+
+## Goal
+
+Build and run ESP-FC on Ubuntu as a host executable, then connect it to Gazebo using UDP-based I/O bridges.
+
+## Log
+
+### 2026-02-25 - Step 0: Scope
+
+- Agreed to do the SITL migration in clear, incremental steps.
+- Immediate focus: get host target selection and runtime config in place before replacing hardware I/O.
+
+### 2026-02-25 - Step 1: Added SITL Target Header
+
+- Added new target header: `lib/Espfc/src/Target/TargetSITL.h`.
+- Registered target selection in `lib/Espfc/src/Target/Target.h` under `ESPFC_SITL`.
+- Result: codebase now has a dedicated SITL "board personality" instead of reusing `TargetUnitTest`.
+
+### 2026-02-25 - Step 2: Activate SITL Runtime Config Profile
+
+- Added PlatformIO profile `env:sitl_native` in `platformio.ini`.
+- Profile defines `-DESPFC_SITL`, which activates `TargetSITL.h` during compile.
+- Kept `-DUNIT_TEST` for host-side Arduino API compatibility while runtime shims are still being introduced.
+- This step is specifically about runtime defaults/config selection, not full runtime stability yet.
+
+### 2026-02-25 - Step 3: Add CMake Build Path For SITL
+
+- Added top-level `CMakeLists.txt` for host-side SITL build.
+- Added `src/sitl_main.cpp` as host executable entrypoint.
+- Added `src/sitl_fake_bootstrap.cpp` to provide minimal ArduinoFake runtime behavior early in process startup.
+- CMake fetches `ArduinoFake` (tag `0.4.0`) with `FetchContent`, so users do not need PlatformIO.
+- Updated `docs/development.md` with CMake configure/build/run commands.
+- Adjusted `TargetSITL` default serial function to `SERIAL_FUNCTION_NONE` until UDP/MSP bridge is implemented.
+
+### 2026-02-25 - Step 4: Verify CMake Build
+
+- Verified CMake configure and build work on Ubuntu:
+  - `cmake -S . -B build -DCMAKE_BUILD_TYPE=Release`
+  - `cmake --build build -j`
+- Result: `build/espfc_sitl` is produced successfully.
+- Runtime status: process still crashes in flight-loop sensor path (`GyroSensor::rpmFilterUpdate`) due incomplete SITL runtime data/IO emulation; expected at this stage.
+
+### 2026-02-25 - Step 5: Runtime Smoke Test Snapshot
+
+- Re-verified CMake build after integrating SITL target wiring:
+  - configure and build still pass
+  - executable still starts then crashes before stable loop
+- Current host crash stack (gdb): `Filter::reconfigure` -> `GyroSensor::rpmFilterUpdate` -> `GyroSensor::postLoop`.
+- Interpretation: build system migration to CMake is complete for this stage; next work is runtime sensor/input emulation and UDP transport.
+- Added `build/` to `.gitignore` so CMake artifacts do not clutter version control.
+
+### 2026-02-26 - Step 6: MAVLink Strategy Confirmed
+
+- Decided to implement MAVLink for whole ESP-FC stack (embedded + SITL/HITL), not SITL-only shortcuts.
+- Confirmed v1 strategy choices:
+  - MAVLink 2 with `minimal` + `common` dialect messages only.
+  - RC input via `RC_CHANNELS` only in v1.
+  - Rollout starts on ESP32, then ESP8266 and RP2040.
+- Added engineering plan doc: `docs/mavlink-roadmap.md`.
+
+### 2026-02-26 - Step 7: Implement MAVLink Runtime + SITL UDP Transport
+
+- Added MAVLink core module under `lib/Espfc/src/Mavlink/`:
+  - parser (`MavlinkParser`)
+  - codec (`MavlinkCodec`)
+  - protocol/CRC helpers (`MavlinkProtocol`)
+  - runtime manager (`MavlinkManager`)
+- Wired MAVLink processing into serial runtime (`SerialManager`) behind `SERIAL_FUNCTION_TELEMETRY_MAVLINK`.
+- Added SITL UDP-backed serial device:
+  - `lib/Espfc/src/Device/SerialUdp.h`
+  - `lib/Espfc/src/Device/SerialUdp.cpp`
+- Switched `TargetSITL` serial0 default function to MAVLink telemetry and mapped it to `SerialUdp`.
+- Added MAVLink input adapter (`InputMavlink`) and routed `Input` to use it in HIL mode.
+- Added `ModelState` MAVLink state blocks for HIL sensor and RC data.
+- Added HIL sensor path in `GyroSensor`/`AccelSensor` to read from incoming `HIL_SENSOR`.
+- Added outbound publication of:
+  - `HEARTBEAT`
+  - `HIL_ACTUATOR_CONTROLS`
+- Added inbound handling of:
+  - `HIL_SENSOR`
+  - `RC_CHANNELS`
+  - `COMMAND_LONG` (`MAV_CMD_SET_MESSAGE_INTERVAL` for stream rate control)
+- Updated `sitl_main.cpp` loop pacing to use `usleep(1000)` so host loop does not busy-spin.
+
+### 2026-02-26 - Step 8: Stabilization + Verification
+
+- Built with CMake:
+  - `cmake -S . -B build -DCMAKE_BUILD_TYPE=Release`
+  - `cmake --build build -j`
+- Performed SITL UDP smoke test:
+  - injected MAVLink `HIL_SENSOR` + `RC_CHANNELS` frames to `127.0.0.1:14560`
+  - observed outbound MAVLink IDs: `0` (`HEARTBEAT`) and `93` (`HIL_ACTUATOR_CONTROLS`)
+- Added safety behavior for cross-target compatibility:
+  - MAVLink HIL mode now defaults on SITL only (`ESPFC_MAVLINK_HIL_DEFAULT=1` in `TargetSITL`)
+  - embedded targets can keep MAVLink telemetry enabled without forcing HIL sensor/input override
+  - prevents regression of normal hardware IO behavior on real boards
+
+### 2026-03-02 - Step 9: First Gazebo Bridge Implementation
+
+- Added standalone bridge executable: `sim/bridge/espfc_gz_bridge.cpp`.
+- Added CMake target `espfc_gz_bridge` (build enabled by default with `ESPFC_BUILD_GZ_BRIDGE=ON`).
+- Bridge behavior:
+  - subscribes Gazebo topics:
+    - IMU (`gz.msgs.IMU`)
+    - Magnetometer (`gz.msgs.Magnetometer`)
+    - Air pressure (`gz.msgs.FluidPressure`)
+  - sends MAVLink to ESP-FC SITL over UDP:
+    - `HIL_SENSOR`
+    - `RC_CHANNELS`
+  - receives MAVLink from ESP-FC SITL:
+    - `HIL_ACTUATOR_CONTROLS`
+  - publishes Gazebo motor command topic as `gz.msgs.Actuators` (velocity array for 4 motors)
+- Default network wiring:
+  - bridge local UDP bind: `14540`
+  - ESP-FC SITL remote UDP: `127.0.0.1:14560`
+- Added CLI configuration for:
+  - topic overrides
+  - UDP host/ports
+  - HIL/RC rates
+  - RC channel defaults (`roll/pitch/throttle/yaw` + `aux1..aux4`)
+- Local verification:
+  - `cmake --build build -j` succeeds with both `espfc_sitl` and `espfc_gz_bridge`
+  - `espfc_gz_bridge --help` and short runtime smoke check succeed
+
+### 2026-03-03 - Step 10: Topic Wiring Fix For Custom Model
+
+- Verified custom `my_drone` model motor plugin subscribes to `/my_drone/command/motor_speed` (not `/model/my_drone/command/motor_speed`).
+- Updated bridge default motor topic accordingly.
+- Confirmed manual publish test works:
+  - `gz topic -t /my_drone/command/motor_speed -m gz.msgs.Actuators -p 'velocity: 200 velocity: 200 velocity: 200 velocity: 200'`
+
+### 2026-03-03 - Step 11: SITL Arming Behavior For Bridge Workflow
+
+- Added SITL mode mapping defaults in runtime sanitize:
+  - AUX1 high arms (`MODE_ARMED`)
+  - AUX1 high also enables `MODE_AIRMODE`
+  - higher AUX1 range enables `MODE_ANGLE`
+- Updated arming-disable logic for HIL mode:
+  - ignore `ESC_PROTOCOL_DISABLED` in MAVLink HIL/SITL
+  - ignore startup calibration lock for MAVLink HIL/SITL
+- Added bridge RC automation option:
+  - `--auto-arm-after <sec>` to force AUX1 transition low -> high at runtime
+  - useful because static AUX1 values at startup may keep FC disarmed
+
+### 2026-03-03 - Step 12: Add Dedicated MSP Port For Betaflight
+
+- Added Linux PTY serial backend for SITL:
+  - `lib/Espfc/src/Device/SerialPty.h`
+  - `lib/Espfc/src/Device/SerialPty.cpp`
+- Updated `TargetSITL` serial map:
+  - `SERIAL_UART_0` remains MAVLink-over-UDP (`SerialUdp`) for Gazebo bridge.
+  - `SERIAL_UART_1` is now MSP (`SerialPty`) for Betaflight/CLI.
+- PTY integration creates a stable symlink for tooling:
+  - default: `/tmp/espfc_msp`
+  - override via env: `ESPFC_SITL_MSP_LINK`
+- Updated `docs/development.md` with Betaflight Configurator connection steps.
+- Verified MSP path with raw request/response smoke test:
+  - sent MSP `API_VERSION` request (`$M<` frame for command `1`)
+  - received valid `$M>` response bytes on `/tmp/espfc_msp`
+
+### 2026-03-03 - Step 13: Add QGroundControl MAVLink Compatibility Baseline
+
+- Updated SITL MAVLink UDP transport (`SerialUdp`) to fan out to multiple peers:
+  - supports concurrent Gazebo bridge and QGroundControl endpoints.
+  - peers are learned from incoming UDP packets and optional fixed remote host env.
+- Added MAVLink command handling baseline for GCS interoperability:
+  - inbound `COMMAND_LONG` handling now includes:
+    - `MAV_CMD_SET_MESSAGE_INTERVAL` (existing behavior retained)
+    - `MAV_CMD_COMPONENT_ARM_DISARM` (new)
+  - outbound `COMMAND_ACK` added for command responses.
+- Added `MANUAL_CONTROL` decoding path in FC MAVLink runtime:
+  - maps QGC joystick axes to FC RC channels (`roll/pitch/throttle/yaw`).
+- Added minimal MAVLink parameter microservice for GCS compatibility:
+  - inbound: `PARAM_REQUEST_LIST`, `PARAM_REQUEST_READ`, `PARAM_SET`
+  - outbound: `PARAM_VALUE` stream/responses
+  - initial parameter set covers sysid, MAVLink stream intervals, and core PID terms.
+- Added standard telemetry messages expected by GCS:
+  - outbound `SYS_STATUS` and `ATTITUDE` at configurable rates.
+- Added bridge option for external RC ownership:
+  - `--no-rc` disables fixed bridge `RC_CHANNELS` publishing so QGC manual control can drive RC inputs.
+- Added command-arm switch path integrated into mode evaluation:
+  - GCS arm/disarm command can drive `MODE_ARMED` without requiring AUX1 remap hacks.
+- Updated development docs with QGroundControl connection steps.
+- Verified locally with UDP integration smoke tests:
+  - sent `COMMAND_LONG` (`MAV_CMD_COMPONENT_ARM_DISARM`) and received `COMMAND_ACK`.
+  - confirmed heartbeat fanout to two independent UDP peers on SITL MAVLink port.
+  - confirmed `PARAM_REQUEST_LIST` produces `PARAM_VALUE` responses.
+
+### 2026-03-04 - Step 14: Fix QGC Arm-Denied Edge Cases In SITL
+
+- Addressed SITL/QGC arming denial sources while keeping embedded safety behavior unchanged:
+  - `Actuator::updateModeMask()` now respects MAVLink command-arm bypass for `FAILSAFE` and `BOXFAILSAFE` flags in HIL mode.
+  - `Actuator::canActivateMode(MODE_ARMED)` now allows MAVLink command-arm in HIL mode when only RC/failsafe/throttle/switch blockers are present.
+- Prevented implicit AUX switch activation from missing MAVLink RC channels:
+  - `InputMavlink::get()` now defaults AUX channels to `1000` (low) when channel value is unset (`0`).
+- Hardened SITL mode condition determinism:
+  - In SITL HIL mode, sanitize now resets all actuator conditions before applying SITL defaults for ARM/ANGLE/AIRMODE.
+  - avoids inherited/persisted mode conditions (e.g. FAILSAFE switch mappings) from blocking arm.
+- Improved MAVLink arm rejection diagnostics:
+  - `COMMAND_ACK.result_param2` now returns remaining arming blocker bitmask when arm is denied.
+- Verification:
+  - rebuilt `espfc_sitl` with CMake.
+  - direct UDP MAVLink smoke test confirms `MAV_CMD_COMPONENT_ARM_DISARM` receives `COMMAND_ACK` accepted and heartbeat transitions to armed mode.
+
+### 2026-03-04 - Step 15: Add QGC Guided Takeoff Control (SITL/HIL)
+
+- Added MAVLink nav command intake for takeoff:
+  - `COMMAND_INT (75)` decoding support (including CRC extra and parser routing).
+  - `MAV_CMD_NAV_TAKEOFF (22)` handling from both `COMMAND_INT` and `COMMAND_LONG`.
+- Added SITL takeoff runtime state:
+  - stores base altitude, target altitude, control timing, and commanded throttle.
+- Implemented a lightweight HIL-only takeoff controller in MAVLink runtime:
+  - auto-arms through existing command-arm switch if armable.
+  - drives RC throttle override with a simple altitude P+D loop using HIL `pressureAlt`.
+  - keeps roll/pitch/yaw centered and sets AUX1 high for SITL default angle/airmode mapping.
+  - cancels scripted takeoff when significant manual stick input is detected.
+- Kept scope intentionally SITL/HIL only:
+  - non-HIL targets return `UNSUPPORTED` for this takeoff path.
+- Verification:
+  - rebuilt with CMake.
+  - UDP smoke test with injected `HIL_SENSOR` + `MAV_CMD_NAV_TAKEOFF` via `COMMAND_LONG`:
+    - received `COMMAND_ACK` accepted for command `22`.
+    - observed high `HIL_ACTUATOR_CONTROLS` outputs (motors commanded up).
+  - repeated same test with `COMMAND_INT` and confirmed identical acceptance/actuation.
+
+### 2026-03-04 - Step 16: QGC Guided UX Compatibility + Startup Hardening
+
+- Updated heartbeat identity/mode metadata for QGC compatibility:
+  - autopilot now advertised as `MAV_AUTOPILOT_PX4`.
+  - base mode now sets `CUSTOM_MODE`, `GUIDED`, `STABILIZE`, and `MANUAL_INPUT`.
+  - custom mode uses PX4-compatible `AUTO_READY` / `AUTO_TAKEOFF` / `AUTO_LOITER` codes.
+- Goal of this step:
+  - avoid generic `PreFlight` flight-mode interpretation in QGC.
+  - keep guided takeoff button available in the Fly view.
+- Added SITL startup hardening in UDP serial backend:
+  - explicit stderr logs on `socket()`/`bind()` failures.
+  - explicit startup log showing actual UDP bind port.
+- Reason:
+  - duplicate `espfc_sitl` launches previously failed bind silently, causing confusing QGC behavior.
+
+### 2026-03-04 - Step 17: Added One-Command Launcher Script
+
+- Added executable launcher: `sim/launch_all.sh`.
+- Script responsibilities:
+  - optional clean shutdown of old `gz sim`, `espfc_sitl`, and `espfc_gz_bridge` processes.
+  - optional CMake build.
+  - deterministic startup order:
+    1. `espfc_sitl`
+    2. `espfc_gz_bridge`
+    3. `gz sim -r sim/model/my_world.sdf`
+  - per-run logs under `sim/logs/<timestamp>/`.
+  - `Ctrl+C` trap to stop all started processes.
+- Modes:
+  - `--mode qgc` (default): bridge runs with `--no-rc` for QGC control ownership.
+  - `--mode autoarm`: bridge publishes RC and performs auto-arm sequence.
+
+### 2026-03-04 - Step 18: Resolve QGC UDP Bind Conflict
+
+- Changed default SITL MAVLink UDP bind port from `14560` to `14660`.
+- Updated related defaults to keep workflow aligned:
+  - bridge `--fc-port` default: `14660`
+  - launcher `sim/launch_all.sh` default `FC_PORT`: `14660`
+- Reason:
+  - avoid collision when QGC is configured to bind local UDP `14560`.
+- Compatibility:
+  - previous behavior remains available via env/CLI overrides:
+    - `ESPFC_SITL_UDP_BIND=14560`
+    - bridge `--fc-port 14560`
+
+### 2026-03-04 - Step 19: Final Port Topology (Split Bind/Listen)
+
+- Adjusted to a split-port default for cleaner QGC setup:
+  - SITL MAVLink bind/listen: `14560`
+  - Bridge -> SITL: `14560`
+  - QGC UDP link listen/bind: `14660`
+- Launcher now sets SITL remote peer to QGC automatically:
+  - `ESPFC_SITL_UDP_REMOTE_HOST=127.0.0.1`
+  - `ESPFC_SITL_UDP_REMOTE_PORT=14660`
+- Result:
+  - no SITL/QGC bind collision
+  - QGC can still send commands back to SITL once heartbeat stream is received.
+
+### 2026-03-04 - Step 20: Stabilize Guided Takeoff Altitude Hold
+
+- Updated HIL takeoff controller from plain P+D to PI+D with anti-windup.
+- Added integral state to MAVLink takeoff runtime:
+  - stores accumulated altitude error during takeoff/hold.
+  - reset on takeoff start and stop.
+- Hold behavior changes:
+  - keeps D damping term for climb-rate response.
+  - uses reduced P gain inside altitude tolerance band.
+  - adds bounded I term to remove steady-state hover-throttle bias.
+  - blocks integral windup when throttle output saturates in the wrong direction.
+- Motivation:
+  - previous controller could reach altitude but drift/fail to hold because it had no integral trim against model thrust bias.
+
+## Notes For Content Creation
+
+- "Target header" in this project means compile-time runtime defaults:
+  - pins,
+  - serial port map/functions,
+  - enabled features,
+  - platform limits (gyro rate caps, etc.).
+- "Use it for runtime config" means compiling with `ESPFC_SITL` so `ModelConfig` default arrays and feature masks come from the SITL target macros.

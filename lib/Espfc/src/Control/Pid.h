@@ -22,6 +22,10 @@ constexpr float LEVEL_ITERM_SCALE = 0.1f;    // 1/10
 constexpr float LEVEL_DTERM_SCALE = 0.001f;  // 1/1000
 constexpr float LEVEL_FTERM_SCALE = 0.001f;  // 1/1000
 
+constexpr float ALT_PTERM_SCALE = 0.005f;   // P units → Kp [throttle/m]
+constexpr float ALT_ITERM_SCALE = 0.001f;   // I units → Ki [throttle/(m·s)]
+constexpr float ALT_DTERM_SCALE = 0.001f;   // D units → Kd [throttle/(m/s)]
+
 enum ItermRelaxType {
   ITERM_RELAX_OFF,
   ITERM_RELAX_RP,

@@ -8,6 +8,7 @@
 #include "TelemetryManager.h"
 #include "Output/OutputIBUS.hpp"
 #include "Sensor/GpsSensor.hpp"
+#include "Mavlink/MavlinkManager.h"
 #ifdef ESPFC_SERIAL_SOFT_0_WIFI
 #include "Wireless.h"
 #endif
@@ -41,6 +42,7 @@ private:
   TelemetryManager& _telemetry;
   Output::OutputIBUS _ibus;
   Sensor::GpsSensor _gps;
+  Mavlink::MavlinkManager _mavlink;
 #ifdef ESPFC_SERIAL_SOFT_0_WIFI
   Wireless _wireless;
 #endif

@@ -12,7 +12,8 @@ int AccelSensor::begin()
   _model.state.accel.adc.z = ACCEL_G;
 
   _gyro = _model.state.gyro.dev;
-  if(!_gyro) return 0;
+  const bool mavlinkHil = _model.state.mavlink.hilMode;
+  if(!_gyro && !mavlinkHil) return 0;
 
   _model.state.accel.scale = 16.f * ACCEL_G / 32768.f;
 
@@ -24,7 +25,14 @@ int AccelSensor::begin()
   _model.state.accel.biasAlpha = _model.state.accel.timer.rate > 0 ? 5.0f / _model.state.accel.timer.rate : 0;
   _model.state.accel.calibrationState = CALIBRATION_IDLE;
 
-  _model.logger.info().log(F("ACCEL INIT")).log(FPSTR(Device::GyroDevice::getName(_gyro->getType()))).log(_gyro->getAddress()).log(_model.state.accel.timer.rate).log(_model.state.accel.timer.interval).logln(_model.state.accel.present);
+  if(_gyro)
+  {
+    _model.logger.info().log(F("ACCEL INIT")).log(FPSTR(Device::GyroDevice::getName(_gyro->getType()))).log(_gyro->getAddress()).log(_model.state.accel.timer.rate).log(_model.state.accel.timer.interval).logln(_model.state.accel.present);
+  }
+  else
+  {
+    _model.logger.info().log(F("ACCEL INIT MAVLINK")).log(_model.state.accel.timer.rate).log(_model.state.accel.timer.interval).logln(_model.state.accel.present);
+  }
 
   return 1;
 }
@@ -40,6 +48,19 @@ int FAST_CODE_ATTR AccelSensor::update()
 
 int FAST_CODE_ATTR AccelSensor::read()
 {
+  if(_model.state.mavlink.hilMode)
+  {
+    const auto& hil = _model.state.mavlink.hilSensor;
+    if(!hil.valid) return 0;
+
+    _model.state.accel.raw = VectorInt16(
+      lrintf(hil.accel.x / _model.state.accel.scale),
+      lrintf(hil.accel.y / _model.state.accel.scale),
+      lrintf(hil.accel.z / _model.state.accel.scale)
+    );
+    return 1;
+  }
+
   if(!_model.accelActive()) return 0;
 
   //if(!_model.state.accel.timer.check()) return 0;

@@ -197,6 +197,72 @@ struct InputState
   Utils::Timer timer;
 };
 
+struct MavlinkHilSensorState
+{
+  bool valid = false;
+  bool fresh = false;
+  uint64_t timeUsec = 0;
+  uint32_t lastUpdate = 0;
+  uint32_t frameCount = 0;
+  uint32_t fieldsUpdated = 0;
+  uint8_t id = 0;
+  VectorFloat accel;
+  VectorFloat gyro;
+  VectorFloat mag;
+  float absPressure = 0.f;
+  float diffPressure = 0.f;
+  float pressureAlt = 0.f;
+  float temperature = 0.f;
+};
+
+struct MavlinkRcState
+{
+  bool valid = false;
+  bool fresh = false;
+  uint32_t lastUpdate = 0;
+  uint32_t frameCount = 0;
+  uint8_t channelCount = 0;
+  uint8_t rssi = 0;
+  uint16_t channels[18]{};
+};
+
+struct MavlinkTakeoffState
+{
+  bool active = false;
+  float baseAltitude = 0.f;
+  float targetAltitude = 0.f;
+  float targetRelative = 0.f;
+  float lastError = 0.f;
+  float integralError = 0.f;
+  uint32_t startUs = 0;
+  uint32_t lastControlUs = 0;
+  uint16_t throttleUs = 1000;
+};
+
+struct MavlinkState
+{
+  bool enabled = false;
+  bool hilMode = false;
+  bool commandArmSwitch = false;
+  uint8_t sysid = 1;
+  uint8_t compid = 1;
+  uint8_t lastSourceSysid = 0;
+  uint8_t lastSourceCompid = 0;
+  uint32_t heartbeatIntervalUs = 1000000;
+  uint32_t sysStatusIntervalUs = 500000;
+  uint32_t attitudeIntervalUs = 20000;
+  uint32_t actuatorIntervalUs = 4000;
+  uint32_t lastHeartbeatUs = 0;
+  uint32_t lastSysStatusUs = 0;
+  uint32_t lastAttitudeUs = 0;
+  uint32_t lastActuatorUs = 0;
+  uint32_t lastBaroTelemetryUs = 0;
+  uint32_t receivedFrames = 0;
+  MavlinkHilSensorState hilSensor;
+  MavlinkRcState rc;
+  MavlinkTakeoffState takeoff;
+};
+
 struct MixerState
 {
   Utils::Timer timer;
@@ -242,8 +308,16 @@ struct BaroState
   float pressure;
   float altitudeRaw;
   float altitude;
+  float altitudeFiltered; // 2 Hz IIR low-pass output — use this for altitude hold
   float altitudeBias;
   int32_t altitudeBiasSamples;
+  Utils::Filter altitudeIirFilter; // owned here so both BaroSensor and HIL paths can use it
+
+  // altitude hold state
+  bool altHoldEnabled = false;
+  bool altHoldInit = false;
+  float altHoldTarget = 0.f;
+  float altHoldThrottle = 0.5f;
 };
 
 struct GyroState
@@ -497,6 +571,7 @@ struct ModelState
 
   SerialPortState serial[SERIAL_UART_COUNT];
   Utils::Timer serialTimer;
+  MavlinkState mavlink;
 
   Target::Queue appQueue;
 

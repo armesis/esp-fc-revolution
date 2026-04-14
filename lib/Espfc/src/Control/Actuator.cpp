@@ -88,13 +88,18 @@ void Actuator::updateArmingDisabled()
 {
   int errors = _model.state.i2cErrorDelta;
   _model.state.i2cErrorDelta = 0;
+  const bool mavlinkCommandArmBypass = _model.state.mavlink.hilMode && _model.state.mavlink.commandArmSwitch;
 
   _model.setArmingDisabled(ARMING_DISABLED_NO_GYRO,        !_model.state.gyro.present || errors);
-  _model.setArmingDisabled(ARMING_DISABLED_FAILSAFE,        _model.state.failsafe.phase != FC_FAILSAFE_IDLE);
-  _model.setArmingDisabled(ARMING_DISABLED_RX_FAILSAFE,     _model.state.input.rxLoss || _model.state.input.rxFailSafe);
-  _model.setArmingDisabled(ARMING_DISABLED_THROTTLE,       !_model.isThrottleLow());
-  _model.setArmingDisabled(ARMING_DISABLED_CALIBRATING,     _model.calibrationActive());
-  _model.setArmingDisabled(ARMING_DISABLED_MOTOR_PROTOCOL,  _model.config.output.protocol == ESC_PROTOCOL_DISABLED);
+  _model.setArmingDisabled(ARMING_DISABLED_FAILSAFE,        _model.state.failsafe.phase != FC_FAILSAFE_IDLE && !mavlinkCommandArmBypass);
+  _model.setArmingDisabled(ARMING_DISABLED_RX_FAILSAFE,    (_model.state.input.rxLoss || _model.state.input.rxFailSafe) && !mavlinkCommandArmBypass);
+  _model.setArmingDisabled(ARMING_DISABLED_THROTTLE,       !_model.isThrottleLow() && !mavlinkCommandArmBypass);
+  _model.setArmingDisabled(ARMING_DISABLED_CALIBRATING,
+    _model.calibrationActive() && !_model.state.mavlink.hilMode);
+  // In MAVLink HIL/SITL mode motor outputs are exchanged as MAVLink actuator controls,
+  // so local ESC protocol being disabled should not block arming.
+  _model.setArmingDisabled(ARMING_DISABLED_MOTOR_PROTOCOL,
+    _model.config.output.protocol == ESC_PROTOCOL_DISABLED && !_model.state.mavlink.hilMode);
   _model.setArmingDisabled(ARMING_DISABLED_REBOOT_REQUIRED, _model.state.mode.rescueConfigMode == RESCUE_CONFIG_ACTIVE);
   if(_model.isFeatureActive(FEATURE_GPS))
   {
@@ -104,6 +109,7 @@ void Actuator::updateArmingDisabled()
 
 void Actuator::updateModeMask()
 {
+  const bool mavlinkCommandArmBypass = _model.state.mavlink.hilMode && _model.state.mavlink.commandArmSwitch;
   uint32_t newMask = 0;
   for(size_t i = 0; i < ACTUATOR_CONDITIONS; i++)
   {
@@ -122,11 +128,30 @@ void Actuator::updateModeMask()
     }
   }
 
+  if(_model.state.mavlink.commandArmSwitch)
+  {
+    newMask |= 1 << MODE_ARMED;
+  }
+
   _model.updateSwitchActive(newMask);
 
-  _model.setArmingDisabled(ARMING_DISABLED_FAILSAFE,    _model.state.failsafe.phase != FC_FAILSAFE_IDLE);
-  _model.setArmingDisabled(ARMING_DISABLED_BOXFAILSAFE, _model.isSwitchActive(MODE_FAILSAFE));
-  _model.setArmingDisabled(ARMING_DISABLED_ARM_SWITCH,  _model.armingDisabled() && _model.isSwitchActive(MODE_ARMED));
+  _model.setArmingDisabled(ARMING_DISABLED_FAILSAFE,
+    _model.state.failsafe.phase != FC_FAILSAFE_IDLE && !mavlinkCommandArmBypass);
+  _model.setArmingDisabled(ARMING_DISABLED_BOXFAILSAFE,
+    _model.isSwitchActive(MODE_FAILSAFE) && !mavlinkCommandArmBypass);
+
+  uint32_t armSwitchBlockers = _model.state.mode.armingDisabledFlags & ~ARMING_DISABLED_ARM_SWITCH;
+  if(mavlinkCommandArmBypass)
+  {
+    armSwitchBlockers &= ~(
+      ARMING_DISABLED_FAILSAFE |
+      ARMING_DISABLED_RX_FAILSAFE |
+      ARMING_DISABLED_THROTTLE |
+      ARMING_DISABLED_BOXFAILSAFE
+    );
+  }
+  _model.setArmingDisabled(ARMING_DISABLED_ARM_SWITCH,
+    armSwitchBlockers != 0 && _model.isSwitchActive(MODE_ARMED));
 
   if(_model.state.failsafe.phase != FC_FAILSAFE_IDLE)
   {
@@ -152,6 +177,16 @@ bool Actuator::canActivateMode(FlightMode mode)
   switch(mode)
   {
     case MODE_ARMED:
+      if(_model.state.mavlink.hilMode && _model.state.mavlink.commandArmSwitch)
+      {
+        const uint32_t bypassMask =
+          ARMING_DISABLED_FAILSAFE |
+          ARMING_DISABLED_RX_FAILSAFE |
+          ARMING_DISABLED_THROTTLE |
+          ARMING_DISABLED_BOXFAILSAFE |
+          ARMING_DISABLED_ARM_SWITCH;
+        return (_model.state.mode.armingDisabledFlags & ~bypassMask) == 0;
+      }
       return !_model.armingDisabled() && _model.isThrottleLow();
     case MODE_ANGLE:
       return _model.accelActive();

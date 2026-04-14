@@ -393,7 +393,8 @@ class Model
 
       // configure serial ports
       constexpr uint32_t serialFunctionAllowedMask = SERIAL_FUNCTION_MSP | SERIAL_FUNCTION_RX_SERIAL | SERIAL_FUNCTION_BLACKBOX | 
-        SERIAL_FUNCTION_GPS | SERIAL_FUNCTION_TELEMETRY_FRSKY | SERIAL_FUNCTION_TELEMETRY_HOTT | SERIAL_FUNCTION_TELEMETRY_IBUS | SERIAL_FUNCTION_VTX_SMARTAUDIO;
+        SERIAL_FUNCTION_GPS | SERIAL_FUNCTION_TELEMETRY_FRSKY | SERIAL_FUNCTION_TELEMETRY_HOTT | SERIAL_FUNCTION_TELEMETRY_IBUS |
+        SERIAL_FUNCTION_VTX_SMARTAUDIO | SERIAL_FUNCTION_TELEMETRY_MAVLINK;
       uint32_t featureAllowMask =  FEATURE_RX_PPM | FEATURE_RX_SERIAL | FEATURE_MOTOR_STOP | FEATURE_SOFTSERIAL | FEATURE_GPS |
         FEATURE_TELEMETRY | FEATURE_RX_SPI;// | FEATURE_AIRMODE;
 
@@ -405,9 +406,50 @@ class Model
 
       config.featureMask &= featureAllowMask;
 
+      state.mavlink.enabled = false;
       for(int i = 0; i < SERIAL_UART_COUNT; i++) {
         config.serial[i].functionMask &= serialFunctionAllowedMask;
+        if(config.serial[i].functionMask & SERIAL_FUNCTION_TELEMETRY_MAVLINK)
+        {
+          state.mavlink.enabled = true;
+        }
       }
+#ifdef ESPFC_MAVLINK_HIL_DEFAULT
+      state.mavlink.hilMode = state.mavlink.enabled && ESPFC_MAVLINK_HIL_DEFAULT;
+#else
+      state.mavlink.hilMode = false;
+#endif
+#ifdef ESPFC_SITL
+      if(state.mavlink.hilMode)
+      {
+        // Ensure SITL has deterministic mode mapping without relying on persisted board presets.
+        for(size_t i = 0; i < ACTUATOR_CONDITIONS; i++)
+        {
+          config.conditions[i] = ActuatorCondition();
+        }
+
+        config.conditions[0].id = MODE_ARMED;
+        config.conditions[0].ch = AXIS_AUX_1;
+        config.conditions[0].min = 1300;
+        config.conditions[0].max = 2100;
+        config.conditions[0].logicMode = 0;
+        config.conditions[0].linkId = 0;
+
+        config.conditions[1].id = MODE_ANGLE;
+        config.conditions[1].ch = AXIS_AUX_1;
+        config.conditions[1].min = 1700;
+        config.conditions[1].max = 2100;
+        config.conditions[1].logicMode = 0;
+        config.conditions[1].linkId = 0;
+
+        config.conditions[2].id = MODE_AIRMODE;
+        config.conditions[2].ch = AXIS_AUX_1;
+        config.conditions[2].min = 1300;
+        config.conditions[2].max = 2100;
+        config.conditions[2].logicMode = 0;
+        config.conditions[2].linkId = 0;
+      }
+#endif
 
       // only few beeper modes allowed
       config.buzzer.beeperMask &=
@@ -448,6 +490,13 @@ class Model
       }
 
       state.boardAlignment.init(VectorFloat(Utils::toRad(config.boardAlignment[0]), Utils::toRad(config.boardAlignment[1]), Utils::toRad(config.boardAlignment[2])));
+
+      // In HIL mode sensors are provided through MAVLink stream rather than local IMU peripherals.
+      if(state.mavlink.hilMode)
+      {
+        state.gyro.present = config.gyro.dev != GYRO_NONE;
+        state.accel.present = state.gyro.present && config.accel.dev != GYRO_NONE;
+      }
 
       const uint32_t gyroPreFilterRate = state.gyro.timer.rate;
       const uint32_t gyroFilterRate = state.loopTimer.rate;
@@ -566,6 +615,19 @@ class Model
         //pid.oLimit = 1.f;  // ROBOT
         pid.begin();
       }
+      {
+        const PidConfig& pc = config.pid[FC_PID_ALT];
+        Control::Pid& pid = state.outerPid[AXIS_THRUST];
+        pid.Kp = (float)pc.P * ALT_PTERM_SCALE;
+        pid.Ki = (float)pc.I * ALT_ITERM_SCALE;
+        pid.Kd = (float)pc.D * ALT_DTERM_SCALE;
+        pid.Kf = 0.f;
+        pid.iLimit = 0.3f;
+        pid.oLimit = 0.4f;
+        pid.rate = state.loopTimer.rate;
+        pid.begin();
+      }
+
       state.customMixer = MixerConfig(config.customMixerCount, config.customMixes);
       // override temporary
       //state.telemetryTimer.setRate(100);

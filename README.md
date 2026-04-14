@@ -1,4 +1,6 @@
-# ESP-FC Flight Controller
+# ESP-FC Revolution
+
+> **Based on [esp-fc](https://github.com/rtlopez/esp-fc) by [rtlopez](https://github.com/rtlopez)** — this fork extends the original with SITL simulation, MAVLink input, UDP/PTY serial devices, and additional tuning features.
 
 The mini, DIY, Low cost, ESP32 based, high performance flight controller for hobbyists.
 

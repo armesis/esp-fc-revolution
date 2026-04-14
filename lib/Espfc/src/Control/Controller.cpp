@@ -34,6 +34,7 @@ int FAST_CODE_ATTR Controller::update()
     {
       outerLoop();
     }
+    altHoldLoop();
   }
 
   {
@@ -138,6 +139,60 @@ void FAST_CODE_ATTR Controller::outerLoop()
       _model.state.debug[i] = lrintf(Utils::toDeg(_model.state.setpoint.rate[i]));
     }
   }
+}
+
+void FAST_CODE_ATTR Controller::altHoldLoop()
+{
+  if(!_model.state.baro.present) return;
+
+  auto& baro = _model.state.baro;
+  auto& pid  = _model.state.outerPid[AXIS_THRUST];
+
+  // Clear stale hold state whenever disarmed so re-arm always gets a fresh init.
+  if(!_model.isModeActive(MODE_ARMED))
+  {
+    if(baro.altHoldInit)
+    {
+      baro.altHoldInit = false;
+      pid.iTerm = 0.f;
+    }
+    return;
+  }
+
+  if(!baro.altHoldEnabled)
+  {
+    if(baro.altHoldInit)
+    {
+      baro.altHoldInit = false;
+      pid.iTerm = 0.f;
+    }
+    return;
+  }
+
+  if(!baro.altHoldInit)
+  {
+    baro.altHoldTarget   = baro.altitudeFiltered;
+    baro.altHoldThrottle = Utils::clamp(_model.state.input.ch[AXIS_THRUST], 0.f, 1.f);
+    baro.altHoldInit     = true;
+    pid.iTerm            = 0.f;
+    pid.prevMeasurement  = baro.altitudeFiltered; // prevent D-term spike on first update
+  }
+
+  const float stick = _model.state.input.ch[AXIS_THRUST] - 0.5f;
+  constexpr float DEADBAND  = 0.05f;
+  constexpr float MAX_CLIMB = 2.0f; // m/s
+  if(fabsf(stick) > DEADBAND)
+  {
+    const float sign = stick > 0.f ? 1.f : -1.f;
+    const float rate = (fabsf(stick) - DEADBAND) / (0.5f - DEADBAND) * MAX_CLIMB * sign;
+    baro.altHoldTarget += rate * _model.state.outerPid[AXIS_THRUST].dt;
+    baro.altHoldTarget  = Utils::clamp(baro.altHoldTarget, 0.f, 50.f);
+  }
+
+  const float correction = _model.state.outerPid[AXIS_THRUST].update(
+      baro.altHoldTarget, baro.altitudeFiltered);
+  _model.state.setpoint.rate[AXIS_THRUST] = Utils::clamp(
+      baro.altHoldThrottle + correction, 0.f, 1.f);
 }
 
 void FAST_CODE_ATTR Controller::innerLoop()

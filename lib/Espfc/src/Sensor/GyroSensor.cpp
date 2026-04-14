@@ -25,10 +25,14 @@ GyroSensor::~GyroSensor()
 int GyroSensor::begin()
 {
   _gyro = _model.state.gyro.dev;
-  if (!_gyro) return 0;
+  const bool mavlinkHil = _model.state.mavlink.hilMode;
+  if (!_gyro && !mavlinkHil) return 0;
 
-  _gyro->setDLPFMode(_model.config.gyro.dlpf);
-  _gyro->setRate(_gyro->getRate());
+  if(_gyro)
+  {
+    _gyro->setDLPFMode(_model.config.gyro.dlpf);
+    _gyro->setRate(_gyro->getRate());
+  }
   _model.state.gyro.scale = Utils::toRad(2000.f) / 32768.f;
 
   _model.state.gyro.calibrationState = CALIBRATION_START; // calibrate gyro on start
@@ -42,7 +46,7 @@ int GyroSensor::begin()
   _dyn_notch_enabled = _model.isFeatureActive(FEATURE_DYNAMIC_FILTER) && _dyn_notch_count > 0 && _model.state.loopTimer.rate >= DynamicFilterConfig::MIN_FREQ;
   _dyn_notch_debug = _model.config.debug.mode == DEBUG_FFT_FREQ || _model.config.debug.mode == DEBUG_FFT_TIME;
 
-  _rpm_enabled = _model.config.gyro.rpmFilter.harmonics > 0 && _model.config.output.dshotTelemetry;
+  _rpm_enabled = _model.config.gyro.rpmFilter.harmonics > 0 && _model.config.output.dshotTelemetry && !mavlinkHil;
   _rpm_motor_index = 0;
   _rpm_fade_inv = 1.0f / _model.config.gyro.rpmFilter.fade;
   _rpm_min_freq = _model.config.gyro.rpmFilter.minFreq;
@@ -62,13 +66,37 @@ int GyroSensor::begin()
 #endif
   }
 
-  _model.logger.info().log(F("GYRO INIT")).log(FPSTR(Device::GyroDevice::getName(_gyro->getType()))).log(_gyro->getAddress()).log(_model.config.gyro.dlpf).log(_gyro->getRate()).log(_model.state.gyro.timer.rate).logln(_model.state.gyro.timer.interval);
+  if(_gyro)
+  {
+    _model.logger.info().log(F("GYRO INIT")).log(FPSTR(Device::GyroDevice::getName(_gyro->getType()))).log(_gyro->getAddress()).log(_model.config.gyro.dlpf).log(_gyro->getRate()).log(_model.state.gyro.timer.rate).logln(_model.state.gyro.timer.interval);
+  }
+  else
+  {
+    _model.logger.info().log(F("GYRO INIT MAVLINK")).log(_model.state.gyro.timer.rate).logln(_model.state.gyro.timer.interval);
+  }
 
   return 1;
 }
 
 int FAST_CODE_ATTR GyroSensor::read()
 {
+  if(_model.state.mavlink.hilMode)
+  {
+    const auto& hil = _model.state.mavlink.hilSensor;
+    if(!hil.valid) return 0;
+
+    VectorFloat input = hil.gyro;
+    align(input, _model.config.gyro.align);
+    input = _model.state.boardAlignment.apply(input);
+    _model.state.gyro.sampled = input;
+    _model.state.gyro.raw = VectorInt16(
+      lrintf(hil.gyro.x / _model.state.gyro.scale),
+      lrintf(hil.gyro.y / _model.state.gyro.scale),
+      lrintf(hil.gyro.z / _model.state.gyro.scale)
+    );
+    return 1;
+  }
+
   if (!_model.gyroActive()) return 0;
 
   Utils::Stats::Measure measure(_model.state.stats, COUNTER_GYRO_READ);

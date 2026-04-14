@@ -17,6 +17,7 @@ class Controller
     void outerLoopRobot();
     void innerLoopRobot();
     void outerLoop();
+    void altHoldLoop();
     void innerLoop();
 
     inline float getTpaFactor() const;
