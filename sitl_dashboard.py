@@ -4,7 +4,7 @@ esp-fc Configurator Dashboard — Betaflight Configurator style
 Protocols:
   MAVLink v1 UDP  14550 <-> 14560 : HEARTBEAT, ATTITUDE, HIL_ACTUATOR_CONTROLS
   MSP v1 serial   /tmp/espfc_msp  : RC channels, raw IMU, motor µs, full PIDs
-Tabs: Receiver | Motors | Sensors | CLI
+Tabs: Receiver | Motors | Sensors | Tuning | CLI
 """
 
 import math
