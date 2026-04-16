@@ -39,6 +39,7 @@ MSP_RC           = 105
 MSP_ATTITUDE     = 108
 MSP_PID          = 112
 MSP_SET_PID      = 202
+MSP_SET_MOTOR    = 214
 MSP_EEPROM_WRITE = 250
 
 # ── QuadX mixer: output slots 0-3 → (roll, pitch, yaw) vectors ───────────────
@@ -182,6 +183,11 @@ def enc_msp_set_pid(pids):
         d[i*3], d[i*3+1], d[i*3+2] = int(P)&0xFF, int(I)&0xFF, int(D)&0xFF
     return bytes(d)
 
+def enc_msp_set_motor(us_list):
+    """8 × uint16 little-endian; pads unused channels to 1000."""
+    vals = (list(us_list) + [1000] * 8)[:8]
+    return struct.pack('<8H', *vals)
+
 # ── MAVLink thread ────────────────────────────────────────────────────────────
 class MAVThread(threading.Thread):
     def __init__(self, cb):
@@ -313,6 +319,10 @@ class Dashboard(tk.Tk):
         self.baro_raw    = 0.0
         self.baro_filt   = 0.0
         self.baro_target = 0.0
+        # PID telemetry (from NAMED_VALUE_FLOAT at 50 Hz)
+        self.rrate_sp = 0.0; self.prate_sp = 0.0; self.yrate_sp = 0.0
+        self.roll_sp  = 0.0; self.pitch_sp = 0.0
+        self.rpid_out = 0.0; self.ppid_out = 0.0; self.ypid_out = 0.0
         self._alt_hold   = False
 
         self._cli_hist  = []; self._cli_hidx = -1
@@ -346,6 +356,14 @@ class Dashboard(tk.Tk):
                 if   name == 'BARO_RAW_M':  self.baro_raw    = val
                 elif name == 'BARO_FILT':   self.baro_filt   = val
                 elif name == 'ALT_TARGET':  self.baro_target = val
+                elif name == 'RRATE_SP':    self.rrate_sp    = val
+                elif name == 'PRATE_SP':    self.prate_sp    = val
+                elif name == 'YRATE_SP':    self.yrate_sp    = val
+                elif name == 'ROLL_SP':     self.roll_sp     = val
+                elif name == 'PITCH_SP':    self.pitch_sp    = val
+                elif name == 'RPID_OUT':    self.rpid_out    = val
+                elif name == 'PPID_OUT':    self.ppid_out    = val
+                elif name == 'YPID_OUT':    self.ypid_out    = val
 
     def _on_msp(self, cmd, pl):
         if cmd == MSP_RC:
@@ -389,20 +407,21 @@ class Dashboard(tk.Tk):
     def _build_tabs(self):
         bar = tk.Frame(self, bg=HDR, height=36); bar.pack(fill="x"); bar.pack_propagate(False)
         self._tab_btns = {}; self._tab_frames = {}
-        for name in ["RECEIVER", "MOTORS", "SENSORS", "CLI"]:
+        for name in ["RECEIVER", "MOTORS", "SENSORS", "TUNING", "CLI"]:
             b = tk.Button(bar, text=name, bg=TIDL, fg=LO, font=self._fs,
                           relief="flat", bd=0, padx=18, pady=6, cursor="hand2",
                           command=lambda n=name: self._switch(n))
             b.pack(side="left"); self._tab_btns[name] = b
         tk.Frame(self, bg=BORDER, height=1).pack(fill="x")
         cnt = tk.Frame(self, bg=BG); cnt.pack(fill="both", expand=True)
-        for name in ["RECEIVER", "MOTORS", "SENSORS", "CLI"]:
+        for name in ["RECEIVER", "MOTORS", "SENSORS", "TUNING", "CLI"]:
             f = tk.Frame(cnt, bg=BG)
             self._tab_frames[name] = f
             f.place(relx=0, rely=0, relwidth=1, relheight=1)
         self._build_receiver(self._tab_frames["RECEIVER"])
         self._build_motors(self._tab_frames["MOTORS"])
         self._build_sensors(self._tab_frames["SENSORS"])
+        self._build_tuning(self._tab_frames["TUNING"])
         self._build_cli(self._tab_frames["CLI"])
 
     def _switch(self, name):
@@ -739,6 +758,16 @@ class Dashboard(tk.Tk):
         self._alt_hold_btn.config(text=ah_txt, bg=ah_bg)
 
     # ─────────────────────────────────────────────────────────────────────────
+    # TUNING TAB
+    # ─────────────────────────────────────────────────────────────────────────
+    def _build_tuning(self, p):
+        tk.Label(p, text="TUNING — coming soon", bg=BG, fg=LO,
+                 font=self._fl).pack(expand=True)
+
+    def _upd_tuning(self):
+        pass
+
+    # ─────────────────────────────────────────────────────────────────────────
     # CLI TAB
     # ─────────────────────────────────────────────────────────────────────────
     def _build_cli(self, p):
@@ -962,6 +991,7 @@ class Dashboard(tk.Tk):
         if tab == "RECEIVER": self._upd_receiver()
         elif tab == "MOTORS": self._upd_motors()
         elif tab == "SENSORS": self._upd_sensors()
+        elif tab == "TUNING": self._upd_tuning()
         # CLI is event-driven
 
         self.after(33, self._refresh)
