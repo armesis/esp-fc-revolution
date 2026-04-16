@@ -832,51 +832,47 @@ class Dashboard(tk.Tk):
                    lambda e: cv.configure(scrollregion=cv.bbox("all")))
         cv.create_window((0, 0), window=inner, anchor="nw")
         # Mousewheel scrolling (Linux: Button-4/5, Windows/Mac: MouseWheel)
-        cv.bind_all("<MouseWheel>",
-                    lambda e: cv.yview_scroll(-1 * (e.delta // 120), "units"))
-        cv.bind_all("<Button-4>",
-                    lambda e: cv.yview_scroll(-1, "units"))
-        cv.bind_all("<Button-5>",
-                    lambda e: cv.yview_scroll(1, "units"))
-
-        outer = inner  # all graph widgets packed into scrollable inner frame
-
-        GOR = '#f59e0b'   # orange for setpoints
+        cv.bind("<MouseWheel>",
+                lambda e: cv.yview_scroll(-1 * (e.delta // 120), "units"))
+        cv.bind("<Button-4>",
+                lambda e: cv.yview_scroll(-1, "units"))
+        cv.bind("<Button-5>",
+                lambda e: cv.yview_scroll(1, "units"))
 
         # ── Rate loop ─────────────────────────────────────────────────────────
-        tk.Label(outer, text="Rate Loop — Setpoint vs Actual", bg=BG, fg=HI,
+        tk.Label(inner, text="Rate Loop — Setpoint vs Actual", bg=BG, fg=HI,
                  font=self._fb).pack(anchor="w", padx=18, pady=(12, 2))
 
         self._rrate_g, self._rrate_lbls = self._make_tuning_graph(
-            outer, "Roll Rate (dps)", 500, [GOR, GR], ["setpoint", "actual"])
+            inner, "Roll Rate (dps)", 500, [BAR_WARN, GR], ["setpoint", "actual"])
         self._prate_g, self._prate_lbls = self._make_tuning_graph(
-            outer, "Pitch Rate (dps)", 500, [GOR, GG], ["setpoint", "actual"])
+            inner, "Pitch Rate (dps)", 500, [BAR_WARN, GG], ["setpoint", "actual"])
         self._yrate_g, self._yrate_lbls = self._make_tuning_graph(
-            outer, "Yaw Rate (dps)", 500, [GOR, GB], ["setpoint", "actual"])
+            inner, "Yaw Rate (dps)", 500, [BAR_WARN, GB], ["setpoint", "actual"])
 
-        tk.Frame(outer, bg=BORDER, height=1).pack(fill="x", padx=18, pady=8)
+        tk.Frame(inner, bg=BORDER, height=1).pack(fill="x", padx=18, pady=8)
 
         # ── Angle loop ────────────────────────────────────────────────────────
-        tk.Label(outer, text="Angle Loop — Setpoint vs Actual", bg=BG, fg=HI,
+        tk.Label(inner, text="Angle Loop — Setpoint vs Actual", bg=BG, fg=HI,
                  font=self._fb).pack(anchor="w", padx=18, pady=(0, 2))
 
         self._roll_g,  self._roll_lbls  = self._make_tuning_graph(
-            outer, "Roll Angle (deg)", 90, [GOR, GR], ["setpoint", "actual"])
+            inner, "Roll Angle (deg)", 90, [BAR_WARN, GR], ["setpoint", "actual"])
         self._pitch_g, self._pitch_lbls = self._make_tuning_graph(
-            outer, "Pitch Angle (deg)", 90, [GOR, GG], ["setpoint", "actual"])
+            inner, "Pitch Angle (deg)", 90, [BAR_WARN, GG], ["setpoint", "actual"])
 
-        tk.Frame(outer, bg=BORDER, height=1).pack(fill="x", padx=18, pady=8)
+        tk.Frame(inner, bg=BORDER, height=1).pack(fill="x", padx=18, pady=8)
 
         # ── PID outputs ───────────────────────────────────────────────────────
-        tk.Label(outer, text="PID Outputs (pre-mixer)", bg=BG, fg=HI,
+        tk.Label(inner, text="PID Outputs (pre-mixer)", bg=BG, fg=HI,
                  font=self._fb).pack(anchor="w", padx=18, pady=(0, 2))
 
         self._rpidout_g, self._rpidout_lbls = self._make_tuning_graph(
-            outer, "Roll PID Out", 1.0, [GR], ["output"])
+            inner, "Roll PID Out", 1.0, [GR], ["output"])
         self._ppidout_g, self._ppidout_lbls = self._make_tuning_graph(
-            outer, "Pitch PID Out", 1.0, [GG], ["output"])
+            inner, "Pitch PID Out", 1.0, [GG], ["output"])
         self._ypidout_g, self._ypidout_lbls = self._make_tuning_graph(
-            outer, "Yaw PID Out", 1.0, [GB], ["output"])
+            inner, "Yaw PID Out", 1.0, [GB], ["output"])
 
     def _make_tuning_graph(self, parent, title, y_range, colors, line_labels):
         """Create a labelled rolling graph with numeric readouts. Returns (graph, label_list)."""
