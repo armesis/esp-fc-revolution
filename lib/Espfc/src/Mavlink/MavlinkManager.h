@@ -76,6 +76,7 @@ private:
   static constexpr uint32_t ACTUATOR_INTERVAL_DEFAULT_US = 4000;
   static constexpr uint32_t PARAM_VALUE_INTERVAL_US = 10000;
   static constexpr uint32_t BARO_TELEMETRY_INTERVAL_US = 100000; // 10 Hz
+  static constexpr uint32_t PID_TELEMETRY_INTERVAL_US  =  20000; // 50 Hz
   static constexpr uint32_t RC_TIMEOUT_US = 300000;
   static constexpr uint32_t HIL_TIMEOUT_US = 300000;
   static constexpr uint32_t TAKEOFF_CONTROL_INTERVAL_US = 20000;

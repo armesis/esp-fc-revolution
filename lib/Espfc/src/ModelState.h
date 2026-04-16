@@ -257,6 +257,7 @@ struct MavlinkState
   uint32_t lastAttitudeUs = 0;
   uint32_t lastActuatorUs = 0;
   uint32_t lastBaroTelemetryUs = 0;
+  uint32_t lastPidTelemetryUs = 0;
   uint32_t receivedFrames = 0;
   MavlinkHilSensorState hilSensor;
   MavlinkRcState rc;
