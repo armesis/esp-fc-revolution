@@ -820,11 +820,113 @@ class Dashboard(tk.Tk):
     # TUNING TAB
     # ─────────────────────────────────────────────────────────────────────────
     def _build_tuning(self, p):
-        tk.Label(p, text="TUNING — coming soon", bg=BG, fg=LO,
-                 font=self._fl).pack(expand=True)
+        # Scrollable canvas so all 8 graphs fit regardless of window height
+        container = tk.Frame(p, bg=BG); container.pack(fill="both", expand=True)
+        vsb = tk.Scrollbar(container, orient="vertical"); vsb.pack(side="right", fill="y")
+        cv  = tk.Canvas(container, bg=BG, bd=0, highlightthickness=0,
+                        yscrollcommand=vsb.set)
+        cv.pack(side="left", fill="both", expand=True)
+        vsb.config(command=cv.yview)
+        inner = tk.Frame(cv, bg=BG)
+        inner.bind("<Configure>",
+                   lambda e: cv.configure(scrollregion=cv.bbox("all")))
+        cv.create_window((0, 0), window=inner, anchor="nw")
+        # Mousewheel scrolling (Linux: Button-4/5, Windows/Mac: MouseWheel)
+        cv.bind_all("<MouseWheel>",
+                    lambda e: cv.yview_scroll(-1 * (e.delta // 120), "units"))
+        cv.bind_all("<Button-4>",
+                    lambda e: cv.yview_scroll(-1, "units"))
+        cv.bind_all("<Button-5>",
+                    lambda e: cv.yview_scroll(1, "units"))
+
+        outer = inner  # all graph widgets packed into scrollable inner frame
+
+        GOR = '#f59e0b'   # orange for setpoints
+
+        # ── Rate loop ─────────────────────────────────────────────────────────
+        tk.Label(outer, text="Rate Loop — Setpoint vs Actual", bg=BG, fg=HI,
+                 font=self._fb).pack(anchor="w", padx=18, pady=(12, 2))
+
+        self._rrate_g, self._rrate_lbls = self._make_tuning_graph(
+            outer, "Roll Rate (dps)", 500, [GOR, GR], ["setpoint", "actual"])
+        self._prate_g, self._prate_lbls = self._make_tuning_graph(
+            outer, "Pitch Rate (dps)", 500, [GOR, GG], ["setpoint", "actual"])
+        self._yrate_g, self._yrate_lbls = self._make_tuning_graph(
+            outer, "Yaw Rate (dps)", 500, [GOR, GB], ["setpoint", "actual"])
+
+        tk.Frame(outer, bg=BORDER, height=1).pack(fill="x", padx=18, pady=8)
+
+        # ── Angle loop ────────────────────────────────────────────────────────
+        tk.Label(outer, text="Angle Loop — Setpoint vs Actual", bg=BG, fg=HI,
+                 font=self._fb).pack(anchor="w", padx=18, pady=(0, 2))
+
+        self._roll_g,  self._roll_lbls  = self._make_tuning_graph(
+            outer, "Roll Angle (deg)", 90, [GOR, GR], ["setpoint", "actual"])
+        self._pitch_g, self._pitch_lbls = self._make_tuning_graph(
+            outer, "Pitch Angle (deg)", 90, [GOR, GG], ["setpoint", "actual"])
+
+        tk.Frame(outer, bg=BORDER, height=1).pack(fill="x", padx=18, pady=8)
+
+        # ── PID outputs ───────────────────────────────────────────────────────
+        tk.Label(outer, text="PID Outputs (pre-mixer)", bg=BG, fg=HI,
+                 font=self._fb).pack(anchor="w", padx=18, pady=(0, 2))
+
+        self._rpidout_g, self._rpidout_lbls = self._make_tuning_graph(
+            outer, "Roll PID Out", 1.0, [GR], ["output"])
+        self._ppidout_g, self._ppidout_lbls = self._make_tuning_graph(
+            outer, "Pitch PID Out", 1.0, [GG], ["output"])
+        self._ypidout_g, self._ypidout_lbls = self._make_tuning_graph(
+            outer, "Yaw PID Out", 1.0, [GB], ["output"])
+
+    def _make_tuning_graph(self, parent, title, y_range, colors, line_labels):
+        """Create a labelled rolling graph with numeric readouts. Returns (graph, label_list)."""
+        f = tk.LabelFrame(parent, text=f"  {title}  ", bg=PANEL, fg=LO, font=self._fs,
+                          bd=0, highlightthickness=1, highlightbackground=BORDER)
+        f.pack(fill="x", padx=18, pady=(0, 8))
+        row = tk.Frame(f, bg=PANEL); row.pack(fill="x", padx=10, pady=6)
+        gcv = tk.Canvas(row, bg=PANEL, bd=0, highlightthickness=0); gcv.pack(side="left")
+        g = RollingGraph(gcv, GRAPH_W, GRAPH_H, colors, y_range)
+        rout = tk.Frame(row, bg=PANEL); rout.pack(side="left", padx=10, fill="y")
+        lbls = []
+        for c, name in zip(colors, line_labels):
+            tk.Label(rout, text=name, bg=PANEL, fg=c, font=self._fs).pack(anchor="w")
+            lbl = tk.Label(rout, text="   0.000", bg=PANEL, fg=HI, font=self._fb)
+            lbl.pack(anchor="w", pady=2)
+            lbls.append(lbl)
+        return g, lbls
 
     def _upd_tuning(self):
-        pass
+        r, p, y, rr, pr, yr = self.attitude
+        toDeg = 180.0 / math.pi
+
+        # Rate loop
+        rr_d = rr * toDeg; pr_d = pr * toDeg; yr_d = yr * toDeg
+        self._rrate_g.push(self.rrate_sp, rr_d); self._rrate_g.redraw()
+        self._prate_g.push(self.prate_sp, pr_d); self._prate_g.redraw()
+        self._yrate_g.push(self.yrate_sp, yr_d); self._yrate_g.redraw()
+        self._rrate_lbls[0].config(text=f"{self.rrate_sp:+8.1f}")
+        self._rrate_lbls[1].config(text=f"{rr_d:+8.1f}")
+        self._prate_lbls[0].config(text=f"{self.prate_sp:+8.1f}")
+        self._prate_lbls[1].config(text=f"{pr_d:+8.1f}")
+        self._yrate_lbls[0].config(text=f"{self.yrate_sp:+8.1f}")
+        self._yrate_lbls[1].config(text=f"{yr_d:+8.1f}")
+
+        # Angle loop
+        r_d = r * toDeg; p_d = p * toDeg
+        self._roll_g.push(self.roll_sp, r_d);   self._roll_g.redraw()
+        self._pitch_g.push(self.pitch_sp, p_d); self._pitch_g.redraw()
+        self._roll_lbls[0].config(text=f"{self.roll_sp:+8.2f}")
+        self._roll_lbls[1].config(text=f"{r_d:+8.2f}")
+        self._pitch_lbls[0].config(text=f"{self.pitch_sp:+8.2f}")
+        self._pitch_lbls[1].config(text=f"{p_d:+8.2f}")
+
+        # PID outputs
+        self._rpidout_g.push(self.rpid_out); self._rpidout_g.redraw()
+        self._ppidout_g.push(self.ppid_out); self._ppidout_g.redraw()
+        self._ypidout_g.push(self.ypid_out); self._ypidout_g.redraw()
+        self._rpidout_lbls[0].config(text=f"{self.rpid_out:+7.3f}")
+        self._ppidout_lbls[0].config(text=f"{self.ppid_out:+7.3f}")
+        self._ypidout_lbls[0].config(text=f"{self.ypid_out:+7.3f}")
 
     # ─────────────────────────────────────────────────────────────────────────
     # CLI TAB
