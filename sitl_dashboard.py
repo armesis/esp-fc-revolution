@@ -331,6 +331,8 @@ class Dashboard(tk.Tk):
         self._mav = MAVThread(self._on_mav); self._mav.start()
         self._msp = MSPThread(self._on_msp); self._msp.start()
 
+        self._motor_g = None   # set by _build_motors
+
         self._build_header()
         self._build_tabs()
         self._switch("RECEIVER")
@@ -515,6 +517,21 @@ class Dashboard(tk.Tk):
     def _build_motors(self, p):
         outer = tk.Frame(p, bg=BG); outer.pack(fill="both", expand=True, padx=18, pady=14)
 
+        # ── Motor output history graph ────────────────────────────────────────
+        mg_f = tk.LabelFrame(outer, text="  Motor Output History  ", bg=PANEL, fg=LO,
+                             font=self._fs, bd=0, highlightthickness=1,
+                             highlightbackground=BORDER)
+        mg_f.pack(fill="x", pady=(0, 10))
+        mg_row = tk.Frame(mg_f, bg=PANEL); mg_row.pack(fill="x", padx=10, pady=6)
+        mg_cv = tk.Canvas(mg_row, bg=PANEL, bd=0, highlightthickness=0)
+        mg_cv.pack(side="left")
+        self._motor_g = RollingGraph(mg_cv, GRAPH_W, GRAPH_H,
+                                     [GR, GG, GB, '#f59e0b'], 1.0)
+        mg_leg = tk.Frame(mg_f, bg=PANEL); mg_leg.pack(anchor="w", padx=10, pady=(0, 4))
+        for c, n in [(GR, "M0 RR"), (GG, "M1 FR"), (GB, "M2 RL"), ('#f59e0b', "M3 FL")]:
+            tk.Label(mg_leg, text="━", bg=PANEL, fg=c, font=self._fb).pack(side="left", padx=2)
+            tk.Label(mg_leg, text=n, bg=PANEL, fg=LO, font=self._fs).pack(side="left", padx=(0, 10))
+
         # Left column: diagram + bars
         left = tk.Frame(outer, bg=BG); left.pack(side="left", fill="y", padx=(0,16))
 
@@ -654,6 +671,9 @@ class Dashboard(tk.Tk):
                                   int(thr*1000), int(clamp(ys/4)*1000), self._seq()))
 
     def _upd_motors(self):
+        if self._motor_g is not None:
+            self._motor_g.push(*[(v + 1.0) / 2.0 for v in self.mot_norm])
+            self._motor_g.redraw()
         for i, (cv, rl, ul) in enumerate(self._mbars):
             v = self.mot_norm[i]; vn = (v+1.0)/2.0; vu = 1000+vn*1000
             h = int(vn*130)
