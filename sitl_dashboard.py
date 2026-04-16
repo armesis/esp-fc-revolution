@@ -677,26 +677,34 @@ class Dashboard(tk.Tk):
 
     def _disable_motor_test(self):
         self._test_var.set(False)
+        self._master_us.set(1000)
+        for v in self._motor_vars:
+            v.set(1000)
         self._set_motor_sliders("disabled")
         self._msp.request(MSP_SET_MOTOR, enc_msp_set_motor([1000] * 4))
 
     def _on_all_motors(self):
         if not self._test_var.get():
             return
+        self._bulk_update = True
         v = self._master_us.get()
         for mv in self._motor_vars:
             mv.set(v)
+        self._bulk_update = False
+        self._send_motor_test()
 
     def _send_motor_test(self):
-        if not self._test_var.get():
+        if not self._test_var.get() or getattr(self, '_bulk_update', False):
             return
         us = [v.get() for v in self._motor_vars]
         self._msp.request(MSP_SET_MOTOR, enc_msp_set_motor(us))
 
     def _reset_motor_test(self):
+        self._bulk_update = True
         self._master_us.set(1000)
         for v in self._motor_vars:
             v.set(1000)
+        self._bulk_update = False
         self._msp.request(MSP_SET_MOTOR, enc_msp_set_motor([1000] * 4))
 
     def _upd_motors(self):
