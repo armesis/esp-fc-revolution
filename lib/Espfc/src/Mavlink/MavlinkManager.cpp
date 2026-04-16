@@ -882,6 +882,48 @@ void MavlinkManager::publish(size_t portIndex, Device::SerialDevice& stream)
     _model.state.mavlink.lastBaroTelemetryUs = now;
   }
 
+  if((now - _model.state.mavlink.lastPidTelemetryUs) >= PID_TELEMETRY_INTERVAL_US)
+  {
+    NamedValueFloatMessage nvf;
+    nvf.timeBootMs = now / 1000u;
+
+    const float toDeg = Utils::toDeg(1.0f);
+
+    std::strncpy(nvf.name, "RRATE_SP", sizeof(nvf.name));
+    nvf.value = _model.state.setpoint.rate[AXIS_ROLL] * toDeg;
+    { size_t fl = encodeNamedValueFloat(nvf, _model.state.mavlink.sysid, _model.state.mavlink.compid, ch.txSequence, frame, sizeof(frame)); if(fl > 0) stream.write(frame, fl); }
+
+    std::strncpy(nvf.name, "PRATE_SP", sizeof(nvf.name));
+    nvf.value = _model.state.setpoint.rate[AXIS_PITCH] * toDeg;
+    { size_t fl = encodeNamedValueFloat(nvf, _model.state.mavlink.sysid, _model.state.mavlink.compid, ch.txSequence, frame, sizeof(frame)); if(fl > 0) stream.write(frame, fl); }
+
+    std::strncpy(nvf.name, "YRATE_SP", sizeof(nvf.name));
+    nvf.value = _model.state.setpoint.rate[AXIS_YAW] * toDeg;
+    { size_t fl = encodeNamedValueFloat(nvf, _model.state.mavlink.sysid, _model.state.mavlink.compid, ch.txSequence, frame, sizeof(frame)); if(fl > 0) stream.write(frame, fl); }
+
+    std::strncpy(nvf.name, "ROLL_SP", sizeof(nvf.name));
+    nvf.value = _model.state.setpoint.angle[AXIS_ROLL] * toDeg;
+    { size_t fl = encodeNamedValueFloat(nvf, _model.state.mavlink.sysid, _model.state.mavlink.compid, ch.txSequence, frame, sizeof(frame)); if(fl > 0) stream.write(frame, fl); }
+
+    std::strncpy(nvf.name, "PITCH_SP", sizeof(nvf.name));
+    nvf.value = _model.state.setpoint.angle[AXIS_PITCH] * toDeg;
+    { size_t fl = encodeNamedValueFloat(nvf, _model.state.mavlink.sysid, _model.state.mavlink.compid, ch.txSequence, frame, sizeof(frame)); if(fl > 0) stream.write(frame, fl); }
+
+    std::strncpy(nvf.name, "RPID_OUT", sizeof(nvf.name));
+    nvf.value = _model.state.output.ch[AXIS_ROLL];
+    { size_t fl = encodeNamedValueFloat(nvf, _model.state.mavlink.sysid, _model.state.mavlink.compid, ch.txSequence, frame, sizeof(frame)); if(fl > 0) stream.write(frame, fl); }
+
+    std::strncpy(nvf.name, "PPID_OUT", sizeof(nvf.name));
+    nvf.value = _model.state.output.ch[AXIS_PITCH];
+    { size_t fl = encodeNamedValueFloat(nvf, _model.state.mavlink.sysid, _model.state.mavlink.compid, ch.txSequence, frame, sizeof(frame)); if(fl > 0) stream.write(frame, fl); }
+
+    std::strncpy(nvf.name, "YPID_OUT", sizeof(nvf.name));
+    nvf.value = _model.state.output.ch[AXIS_YAW];
+    { size_t fl = encodeNamedValueFloat(nvf, _model.state.mavlink.sysid, _model.state.mavlink.compid, ch.txSequence, frame, sizeof(frame)); if(fl > 0) stream.write(frame, fl); }
+
+    _model.state.mavlink.lastPidTelemetryUs = now;
+  }
+
   if(_model.state.mavlink.actuatorIntervalUs == 0) return;
   if((now - _model.state.mavlink.lastActuatorUs) < _model.state.mavlink.actuatorIntervalUs) return;
 
