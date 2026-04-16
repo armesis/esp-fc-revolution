@@ -4,7 +4,7 @@ esp-fc Configurator Dashboard — Betaflight Configurator style
 Protocols:
   MAVLink v1 UDP  14550 <-> 14560 : HEARTBEAT, ATTITUDE, HIL_ACTUATOR_CONTROLS
   MSP v1 serial   /tmp/espfc_msp  : RC channels, raw IMU, motor µs, full PIDs
-Tabs: Receiver | Motors | Sensors | CLI
+Tabs: Receiver | Motors | Sensors | Tuning | CLI
 """
 
 import math
@@ -39,6 +39,7 @@ MSP_RC           = 105
 MSP_ATTITUDE     = 108
 MSP_PID          = 112
 MSP_SET_PID      = 202
+MSP_SET_MOTOR    = 214
 MSP_EEPROM_WRITE = 250
 
 # ── QuadX mixer: output slots 0-3 → (roll, pitch, yaw) vectors ───────────────
@@ -182,6 +183,11 @@ def enc_msp_set_pid(pids):
         d[i*3], d[i*3+1], d[i*3+2] = int(P)&0xFF, int(I)&0xFF, int(D)&0xFF
     return bytes(d)
 
+def enc_msp_set_motor(us_list):
+    """8 × uint16 little-endian; pads unused channels to 1000."""
+    vals = (list(us_list) + [1000] * 8)[:8]
+    return struct.pack('<8H', *vals)
+
 # ── MAVLink thread ────────────────────────────────────────────────────────────
 class MAVThread(threading.Thread):
     def __init__(self, cb):
@@ -313,6 +319,10 @@ class Dashboard(tk.Tk):
         self.baro_raw    = 0.0
         self.baro_filt   = 0.0
         self.baro_target = 0.0
+        # PID telemetry (from NAMED_VALUE_FLOAT at 50 Hz)
+        self.rrate_sp = 0.0; self.prate_sp = 0.0; self.yrate_sp = 0.0
+        self.roll_sp  = 0.0; self.pitch_sp = 0.0
+        self.rpid_out = 0.0; self.ppid_out = 0.0; self.ypid_out = 0.0
         self._alt_hold   = False
 
         self._cli_hist  = []; self._cli_hidx = -1
@@ -320,6 +330,8 @@ class Dashboard(tk.Tk):
 
         self._mav = MAVThread(self._on_mav); self._mav.start()
         self._msp = MSPThread(self._on_msp); self._msp.start()
+
+        self._motor_g = None   # set by _build_motors
 
         self._build_header()
         self._build_tabs()
@@ -346,6 +358,14 @@ class Dashboard(tk.Tk):
                 if   name == 'BARO_RAW_M':  self.baro_raw    = val
                 elif name == 'BARO_FILT':   self.baro_filt   = val
                 elif name == 'ALT_TARGET':  self.baro_target = val
+                elif name == 'RRATE_SP':    self.rrate_sp    = val
+                elif name == 'PRATE_SP':    self.prate_sp    = val
+                elif name == 'YRATE_SP':    self.yrate_sp    = val
+                elif name == 'ROLL_SP':     self.roll_sp     = val
+                elif name == 'PITCH_SP':    self.pitch_sp    = val
+                elif name == 'RPID_OUT':    self.rpid_out    = val
+                elif name == 'PPID_OUT':    self.ppid_out    = val
+                elif name == 'YPID_OUT':    self.ypid_out    = val
 
     def _on_msp(self, cmd, pl):
         if cmd == MSP_RC:
@@ -389,20 +409,21 @@ class Dashboard(tk.Tk):
     def _build_tabs(self):
         bar = tk.Frame(self, bg=HDR, height=36); bar.pack(fill="x"); bar.pack_propagate(False)
         self._tab_btns = {}; self._tab_frames = {}
-        for name in ["RECEIVER", "MOTORS", "SENSORS", "CLI"]:
+        for name in ["RECEIVER", "MOTORS", "SENSORS", "TUNING", "CLI"]:
             b = tk.Button(bar, text=name, bg=TIDL, fg=LO, font=self._fs,
                           relief="flat", bd=0, padx=18, pady=6, cursor="hand2",
                           command=lambda n=name: self._switch(n))
             b.pack(side="left"); self._tab_btns[name] = b
         tk.Frame(self, bg=BORDER, height=1).pack(fill="x")
         cnt = tk.Frame(self, bg=BG); cnt.pack(fill="both", expand=True)
-        for name in ["RECEIVER", "MOTORS", "SENSORS", "CLI"]:
+        for name in ["RECEIVER", "MOTORS", "SENSORS", "TUNING", "CLI"]:
             f = tk.Frame(cnt, bg=BG)
             self._tab_frames[name] = f
             f.place(relx=0, rely=0, relwidth=1, relheight=1)
         self._build_receiver(self._tab_frames["RECEIVER"])
         self._build_motors(self._tab_frames["MOTORS"])
         self._build_sensors(self._tab_frames["SENSORS"])
+        self._build_tuning(self._tab_frames["TUNING"])
         self._build_cli(self._tab_frames["CLI"])
 
     def _switch(self, name):
@@ -496,6 +517,21 @@ class Dashboard(tk.Tk):
     def _build_motors(self, p):
         outer = tk.Frame(p, bg=BG); outer.pack(fill="both", expand=True, padx=18, pady=14)
 
+        # ── Motor output history graph ────────────────────────────────────────
+        mg_f = tk.LabelFrame(outer, text="  Motor Output History  ", bg=PANEL, fg=LO,
+                             font=self._fs, bd=0, highlightthickness=1,
+                             highlightbackground=BORDER)
+        mg_f.pack(fill="x", pady=(0, 10))
+        mg_row = tk.Frame(mg_f, bg=PANEL); mg_row.pack(fill="x", padx=10, pady=6)
+        mg_cv = tk.Canvas(mg_row, bg=PANEL, bd=0, highlightthickness=0)
+        mg_cv.pack(side="left")
+        self._motor_g = RollingGraph(mg_cv, GRAPH_W, GRAPH_H,
+                                     [GR, GG, GB, '#f59e0b'], 1.0)
+        mg_leg = tk.Frame(mg_f, bg=PANEL); mg_leg.pack(anchor="w", padx=10, pady=(0, 4))
+        for c, n in [(GR, "M0 RR"), (GG, "M1 FR"), (GB, "M2 RL"), ('#f59e0b', "M3 FL")]:
+            tk.Label(mg_leg, text="━", bg=PANEL, fg=c, font=self._fb).pack(side="left", padx=2)
+            tk.Label(mg_leg, text=n, bg=PANEL, fg=LO, font=self._fs).pack(side="left", padx=(0, 10))
+
         # Left column: diagram + bars
         left = tk.Frame(outer, bg=BG); left.pack(side="left", fill="y", padx=(0,16))
 
@@ -526,7 +562,7 @@ class Dashboard(tk.Tk):
             ul = tk.Label(col, text="1000µs", bg=PANEL, fg=LO, font=self._fs); ul.pack()
             self._mbars.append((cv, rl, ul))
 
-        # Right column: test panel
+        # ── Right column: per-motor test ──────────────────────────────────────
         right = tk.LabelFrame(outer, text="  Motor Test  ", bg=PANEL, fg=LO,
                                font=self._fs, bd=0, highlightthickness=1,
                                highlightbackground=BORDER)
@@ -537,44 +573,51 @@ class Dashboard(tk.Tk):
                        variable=self._safe_var, command=self._on_safety,
                        bg=PANEL, fg=HI, selectcolor=TACT, font=self._fs,
                        activebackground=PANEL, bd=0, highlightthickness=0
-                       ).pack(anchor="w", padx=14, pady=(14,4))
+                       ).pack(anchor="w", padx=14, pady=(14, 4))
 
         self._test_var = tk.BooleanVar(value=False)
-        self._test_chk = tk.Checkbutton(right, text="Enable motor test (overrides joystick)",
+        self._test_chk = tk.Checkbutton(right,
+                       text="Enable motor test (FC must be DISARMED)",
                        variable=self._test_var, command=self._on_test_toggle,
                        bg=PANEL, fg=HI, selectcolor=TACT, font=self._fs,
                        activebackground=PANEL, bd=0, highlightthickness=0, state="disabled")
-        self._test_chk.pack(anchor="w", padx=14, pady=(0,8))
+        self._test_chk.pack(anchor="w", padx=14, pady=(0, 8))
 
         tk.Frame(right, bg=BORDER, height=1).pack(fill="x", padx=14, pady=4)
 
+        # All-motors master
         mrow = tk.Frame(right, bg=PANEL); mrow.pack(fill="x", padx=14, pady=4)
-        tk.Label(mrow, text="Master", bg=PANEL, fg=LO, font=self._fs,
-                 width=10, anchor="e").pack(side="left")
-        self._master = tk.DoubleVar(value=0.0)
-        self._master_sl = tk.Scale(mrow, variable=self._master, from_=0.0, to=1.0,
-                                   resolution=0.01, orient="horizontal", length=200,
-                                   state="disabled", bg=PANEL, fg=HI, troughcolor=BAR_BG,
+        tk.Label(mrow, text="All motors", bg=PANEL, fg=LO, font=self._fs,
+                 width=12, anchor="e").pack(side="left")
+        self._master_us = tk.IntVar(value=1000)
+        self._master_sl = tk.Scale(mrow, variable=self._master_us,
+                                   from_=1000, to=2000, resolution=10,
+                                   orient="horizontal", length=200, state="disabled",
+                                   bg=PANEL, fg=HI, troughcolor=BAR_BG,
                                    highlightthickness=0, font=self._fs, showvalue=True)
         self._master_sl.pack(side="left", padx=6)
-        self._master.trace_add("write", lambda *_: self._on_master())
+        self._master_us.trace_add("write", lambda *_: self._on_all_motors())
 
-        self._bias_vars = []; self._bias_sls = []
+        # Per-motor sliders
+        self._motor_vars = []
+        self._motor_sls  = []
         for i in range(4):
             row = tk.Frame(right, bg=PANEL); row.pack(fill="x", padx=14, pady=2)
             tk.Label(row, text=f"M{i} {MOTOR_LABELS[i]}", bg=PANEL, fg=LO, font=self._fs,
-                     width=10, anchor="e").pack(side="left")
-            v = tk.DoubleVar(value=0.0)
-            sl = tk.Scale(row, variable=v, from_=-1.0, to=1.0, resolution=0.01,
+                     width=12, anchor="e").pack(side="left")
+            v = tk.IntVar(value=1000)
+            sl = tk.Scale(row, variable=v, from_=1000, to=2000, resolution=10,
                           orient="horizontal", length=200, state="disabled",
                           bg=PANEL, fg=HI, troughcolor=BAR_BG,
                           highlightthickness=0, font=self._fs, showvalue=True)
             sl.pack(side="left", padx=6)
-            self._bias_vars.append(v); self._bias_sls.append(sl)
+            v.trace_add("write", lambda *_, idx=i: self._send_motor_test())
+            self._motor_vars.append(v)
+            self._motor_sls.append(sl)
 
-        tk.Button(right, text="Reset sliders", bg=BORDER, fg=HI, font=self._fs,
+        tk.Button(right, text="Reset all to 1000", bg=BORDER, fg=HI, font=self._fs,
                   relief="flat", bd=0, padx=8, pady=2,
-                  command=lambda: [self._master.set(0.0)] + [v.set(0.0) for v in self._bias_vars]
+                  command=self._reset_motor_test
                   ).pack(anchor="e", padx=14, pady=10)
 
     def _draw_diagram(self, W, H):
@@ -606,42 +649,77 @@ class Dashboard(tk.Tk):
             r = int(0x3b * vn); g = int(0x82 * vn); b = int(0x2a + 0xcc * vn)
             self._diag.itemconfig(ov, fill=f"#{r:02x}{g:02x}{b:02x}")
 
+    # ─────────────────────────────────────────────────────────────────────────
+    # MOTOR TEST
+    # ─────────────────────────────────────────────────────────────────────────
     def _on_safety(self):
         if self._safe_var.get():
             self._test_chk.config(state="normal")
         else:
-            self._test_var.set(False); self._test_chk.config(state="disabled")
-            self._set_test_state("disabled")
+            self._test_var.set(False)
+            self._test_chk.config(state="disabled")
+            self._disable_motor_test()
 
     def _on_test_toggle(self):
-        self._set_test_state("normal" if self._test_var.get() else "disabled")
+        if self._test_var.get():
+            if self.armed:
+                import sys; print("Motor test blocked: FC is ARMED. Disarm first.", file=sys.stderr)
+                self._test_var.set(False)
+                return
+            self._set_motor_sliders("normal")
+        else:
+            self._disable_motor_test()
 
-    def _set_test_state(self, s):
-        self._master_sl.config(state=s)
-        for sl in self._bias_sls: sl.config(state=s)
+    def _set_motor_sliders(self, state):
+        self._master_sl.config(state=state)
+        for sl in self._motor_sls:
+            sl.config(state=state)
 
-    def _on_master(self):
-        if not self._test_var.get(): return
-        for v in self._bias_vars: v.set(0.0)
-        self._send_test()
+    def _disable_motor_test(self):
+        self._test_var.set(False)
+        self._master_us.set(1000)
+        for v in self._motor_vars:
+            v.set(1000)
+        self._set_motor_sliders("disabled")
+        self._msp.request(MSP_SET_MOTOR, enc_msp_set_motor([1000] * 4))
 
-    def _send_test(self):
-        thr = self._master.get()
-        rs = ps = ys = 0.0
-        for i, (rv, pv, yv) in enumerate(QUADX_VECTORS):
-            b = self._bias_vars[i].get(); rs += b*rv; ps += b*pv; ys += b*yv
-        clamp = lambda x: max(-1.0, min(1.0, x))
-        self._mav.send(pkt_manual(int(clamp(rs/4)*1000), int(clamp(ps/4)*1000),
-                                  int(thr*1000), int(clamp(ys/4)*1000), self._seq()))
+    def _on_all_motors(self):
+        if not self._test_var.get():
+            return
+        self._bulk_update = True
+        v = self._master_us.get()
+        for mv in self._motor_vars:
+            mv.set(v)
+        self._bulk_update = False
+        self._send_motor_test()
+
+    def _send_motor_test(self):
+        if not self._test_var.get() or getattr(self, '_bulk_update', False):
+            return
+        us = [v.get() for v in self._motor_vars]
+        self._msp.request(MSP_SET_MOTOR, enc_msp_set_motor(us))
+
+    def _reset_motor_test(self):
+        self._bulk_update = True
+        self._master_us.set(1000)
+        for v in self._motor_vars:
+            v.set(1000)
+        self._bulk_update = False
+        self._msp.request(MSP_SET_MOTOR, enc_msp_set_motor([1000] * 4))
 
     def _upd_motors(self):
+        if self._motor_g is not None:
+            self._motor_g.push(*[(v + 1.0) / 2.0 for v in self.mot_norm])
+            self._motor_g.redraw()
+        # Auto-disable motor test if FC arms while test is active
+        if self._test_var.get() and self.armed:
+            self._disable_motor_test()
         for i, (cv, rl, ul) in enumerate(self._mbars):
             v = self.mot_norm[i]; vn = (v+1.0)/2.0; vu = 1000+vn*1000
             h = int(vn*130)
             cv.coords("bar", 0, 130-h, 52, 130)
             rl.config(text=f"{v:+.2f}", fg=HI); ul.config(text=f"{vu:.0f}µs", fg=HI)
         self._upd_diagram()
-        if self._test_var.get(): self._send_test()
 
     # ─────────────────────────────────────────────────────────────────────────
     # SENSORS TAB
@@ -737,6 +815,114 @@ class Dashboard(tk.Tk):
         ah_txt = "ALT HOLD ON " if self._alt_hold else "ALT HOLD OFF"
         ah_bg  = ARM_ON if self._alt_hold else ARM_OFF
         self._alt_hold_btn.config(text=ah_txt, bg=ah_bg)
+
+    # ─────────────────────────────────────────────────────────────────────────
+    # TUNING TAB
+    # ─────────────────────────────────────────────────────────────────────────
+    def _build_tuning(self, p):
+        # Scrollable canvas so all 8 graphs fit regardless of window height
+        container = tk.Frame(p, bg=BG); container.pack(fill="both", expand=True)
+        vsb = tk.Scrollbar(container, orient="vertical"); vsb.pack(side="right", fill="y")
+        cv  = tk.Canvas(container, bg=BG, bd=0, highlightthickness=0,
+                        yscrollcommand=vsb.set)
+        cv.pack(side="left", fill="both", expand=True)
+        vsb.config(command=cv.yview)
+        inner = tk.Frame(cv, bg=BG)
+        inner.bind("<Configure>",
+                   lambda e: cv.configure(scrollregion=cv.bbox("all")))
+        cv.create_window((0, 0), window=inner, anchor="nw")
+        # Mousewheel scrolling (Linux: Button-4/5, Windows/Mac: MouseWheel)
+        cv.bind("<MouseWheel>",
+                lambda e: cv.yview_scroll(-1 * (e.delta // 120), "units"))
+        cv.bind("<Button-4>",
+                lambda e: cv.yview_scroll(-1, "units"))
+        cv.bind("<Button-5>",
+                lambda e: cv.yview_scroll(1, "units"))
+
+        # ── Rate loop ─────────────────────────────────────────────────────────
+        tk.Label(inner, text="Rate Loop — Setpoint vs Actual", bg=BG, fg=HI,
+                 font=self._fb).pack(anchor="w", padx=18, pady=(12, 2))
+
+        self._rrate_g, self._rrate_lbls = self._make_tuning_graph(
+            inner, "Roll Rate (dps)", 500, [BAR_WARN, GR], ["setpoint", "actual"])
+        self._prate_g, self._prate_lbls = self._make_tuning_graph(
+            inner, "Pitch Rate (dps)", 500, [BAR_WARN, GG], ["setpoint", "actual"])
+        self._yrate_g, self._yrate_lbls = self._make_tuning_graph(
+            inner, "Yaw Rate (dps)", 500, [BAR_WARN, GB], ["setpoint", "actual"])
+
+        tk.Frame(inner, bg=BORDER, height=1).pack(fill="x", padx=18, pady=8)
+
+        # ── Angle loop ────────────────────────────────────────────────────────
+        tk.Label(inner, text="Angle Loop — Setpoint vs Actual", bg=BG, fg=HI,
+                 font=self._fb).pack(anchor="w", padx=18, pady=(0, 2))
+
+        self._roll_g,  self._roll_lbls  = self._make_tuning_graph(
+            inner, "Roll Angle (deg)", 90, [BAR_WARN, GR], ["setpoint", "actual"])
+        self._pitch_g, self._pitch_lbls = self._make_tuning_graph(
+            inner, "Pitch Angle (deg)", 90, [BAR_WARN, GG], ["setpoint", "actual"])
+
+        tk.Frame(inner, bg=BORDER, height=1).pack(fill="x", padx=18, pady=8)
+
+        # ── PID outputs ───────────────────────────────────────────────────────
+        tk.Label(inner, text="PID Outputs (pre-mixer)", bg=BG, fg=HI,
+                 font=self._fb).pack(anchor="w", padx=18, pady=(0, 2))
+
+        self._rpidout_g, self._rpidout_lbls = self._make_tuning_graph(
+            inner, "Roll PID Out", 1.0, [GR], ["output"])
+        self._ppidout_g, self._ppidout_lbls = self._make_tuning_graph(
+            inner, "Pitch PID Out", 1.0, [GG], ["output"])
+        self._ypidout_g, self._ypidout_lbls = self._make_tuning_graph(
+            inner, "Yaw PID Out", 1.0, [GB], ["output"])
+
+    def _make_tuning_graph(self, parent, title, y_range, colors, line_labels):
+        """Create a labelled rolling graph with numeric readouts. Returns (graph, label_list)."""
+        f = tk.LabelFrame(parent, text=f"  {title}  ", bg=PANEL, fg=LO, font=self._fs,
+                          bd=0, highlightthickness=1, highlightbackground=BORDER)
+        f.pack(fill="x", padx=18, pady=(0, 8))
+        row = tk.Frame(f, bg=PANEL); row.pack(fill="x", padx=10, pady=6)
+        gcv = tk.Canvas(row, bg=PANEL, bd=0, highlightthickness=0); gcv.pack(side="left")
+        g = RollingGraph(gcv, GRAPH_W, GRAPH_H, colors, y_range)
+        rout = tk.Frame(row, bg=PANEL); rout.pack(side="left", padx=10, fill="y")
+        lbls = []
+        for c, name in zip(colors, line_labels):
+            tk.Label(rout, text=name, bg=PANEL, fg=c, font=self._fs).pack(anchor="w")
+            lbl = tk.Label(rout, text="   0.000", bg=PANEL, fg=HI, font=self._fb)
+            lbl.pack(anchor="w", pady=2)
+            lbls.append(lbl)
+        return g, lbls
+
+    def _upd_tuning(self):
+        r, p, y, rr, pr, yr = self.attitude
+        toDeg = 180.0 / math.pi
+
+        # Rate loop
+        rr_d = rr * toDeg; pr_d = pr * toDeg; yr_d = yr * toDeg
+        self._rrate_g.push(self.rrate_sp, rr_d); self._rrate_g.redraw()
+        self._prate_g.push(self.prate_sp, pr_d); self._prate_g.redraw()
+        self._yrate_g.push(self.yrate_sp, yr_d); self._yrate_g.redraw()
+        self._rrate_lbls[0].config(text=f"{self.rrate_sp:+8.1f}")
+        self._rrate_lbls[1].config(text=f"{rr_d:+8.1f}")
+        self._prate_lbls[0].config(text=f"{self.prate_sp:+8.1f}")
+        self._prate_lbls[1].config(text=f"{pr_d:+8.1f}")
+        self._yrate_lbls[0].config(text=f"{self.yrate_sp:+8.1f}")
+        self._yrate_lbls[1].config(text=f"{yr_d:+8.1f}")
+
+        # Angle loop
+        r_d = r * toDeg; p_d = p * toDeg
+        self._roll_g.push(self.roll_sp, r_d);   self._roll_g.redraw()
+        self._pitch_g.push(self.pitch_sp, p_d); self._pitch_g.redraw()
+        self._roll_lbls[0].config(text=f"{self.roll_sp:+8.2f}")
+        self._roll_lbls[1].config(text=f"{r_d:+8.2f}")
+        self._pitch_lbls[0].config(text=f"{self.pitch_sp:+8.2f}")
+        self._pitch_lbls[1].config(text=f"{p_d:+8.2f}")
+
+        # PID outputs
+        self._rpidout_g.push(self.rpid_out); self._rpidout_g.redraw()
+        self._ppidout_g.push(self.ppid_out); self._ppidout_g.redraw()
+        self._ypidout_g.push(self.ypid_out); self._ypidout_g.redraw()
+        self._rpidout_lbls[0].config(text=f"{self.rpid_out:+7.3f}")
+        self._ppidout_lbls[0].config(text=f"{self.ppid_out:+7.3f}")
+        self._ypidout_lbls[0].config(text=f"{self.ypid_out:+7.3f}")
 
     # ─────────────────────────────────────────────────────────────────────────
     # CLI TAB
@@ -962,6 +1148,7 @@ class Dashboard(tk.Tk):
         if tab == "RECEIVER": self._upd_receiver()
         elif tab == "MOTORS": self._upd_motors()
         elif tab == "SENSORS": self._upd_sensors()
+        elif tab == "TUNING": self._upd_tuning()
         # CLI is event-driven
 
         self.after(33, self._refresh)
