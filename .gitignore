@@ -39,3 +39,4 @@
 .vscode/
 .pio/
 build/
+.venv/

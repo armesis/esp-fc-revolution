@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+ORIG_ARGS=("$@")
+
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD_DIR="${ROOT_DIR}/build"
 LOG_DIR="${ROOT_DIR}/sim/logs"
@@ -219,6 +221,26 @@ echo
 echo "Live logs:"
 echo "  tail -f ${RUN_LOG_DIR}/sitl.log ${RUN_LOG_DIR}/bridge.log ${RUN_LOG_DIR}/gazebo.log"
 echo
-echo "Press Ctrl+C to stop all."
+echo "Press Ctrl+C to stop all, or Ctrl+R to restart."
 
-wait "${GZ_PID}"
+while true; do
+  if ! read -r -s -n 1 -t 1 key; then
+    # if read fails with EOF/error (exit code <= 128, typical timeout is >128)
+    if [[ $? -le 128 ]]; then
+      sleep 1
+    fi
+  else
+    if [[ "$key" == $'\x12' ]]; then
+      echo
+      echo "Restarting..."
+      cleanup
+      trap - INT TERM EXIT
+      exec "$0" "${ORIG_ARGS[@]}"
+    fi
+  fi
+  if ! kill -0 "${GZ_PID}" 2>/dev/null; then
+    break
+  fi
+done
+
+wait "${GZ_PID}" || true
