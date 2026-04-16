@@ -562,7 +562,7 @@ class Dashboard(tk.Tk):
             ul = tk.Label(col, text="1000µs", bg=PANEL, fg=LO, font=self._fs); ul.pack()
             self._mbars.append((cv, rl, ul))
 
-        # Right column: test panel
+        # ── Right column: per-motor test ──────────────────────────────────────
         right = tk.LabelFrame(outer, text="  Motor Test  ", bg=PANEL, fg=LO,
                                font=self._fs, bd=0, highlightthickness=1,
                                highlightbackground=BORDER)
@@ -573,44 +573,51 @@ class Dashboard(tk.Tk):
                        variable=self._safe_var, command=self._on_safety,
                        bg=PANEL, fg=HI, selectcolor=TACT, font=self._fs,
                        activebackground=PANEL, bd=0, highlightthickness=0
-                       ).pack(anchor="w", padx=14, pady=(14,4))
+                       ).pack(anchor="w", padx=14, pady=(14, 4))
 
         self._test_var = tk.BooleanVar(value=False)
-        self._test_chk = tk.Checkbutton(right, text="Enable motor test (overrides joystick)",
+        self._test_chk = tk.Checkbutton(right,
+                       text="Enable motor test (FC must be DISARMED)",
                        variable=self._test_var, command=self._on_test_toggle,
                        bg=PANEL, fg=HI, selectcolor=TACT, font=self._fs,
                        activebackground=PANEL, bd=0, highlightthickness=0, state="disabled")
-        self._test_chk.pack(anchor="w", padx=14, pady=(0,8))
+        self._test_chk.pack(anchor="w", padx=14, pady=(0, 8))
 
         tk.Frame(right, bg=BORDER, height=1).pack(fill="x", padx=14, pady=4)
 
+        # All-motors master
         mrow = tk.Frame(right, bg=PANEL); mrow.pack(fill="x", padx=14, pady=4)
-        tk.Label(mrow, text="Master", bg=PANEL, fg=LO, font=self._fs,
-                 width=10, anchor="e").pack(side="left")
-        self._master = tk.DoubleVar(value=0.0)
-        self._master_sl = tk.Scale(mrow, variable=self._master, from_=0.0, to=1.0,
-                                   resolution=0.01, orient="horizontal", length=200,
-                                   state="disabled", bg=PANEL, fg=HI, troughcolor=BAR_BG,
+        tk.Label(mrow, text="All motors", bg=PANEL, fg=LO, font=self._fs,
+                 width=12, anchor="e").pack(side="left")
+        self._master_us = tk.IntVar(value=1000)
+        self._master_sl = tk.Scale(mrow, variable=self._master_us,
+                                   from_=1000, to=2000, resolution=10,
+                                   orient="horizontal", length=200, state="disabled",
+                                   bg=PANEL, fg=HI, troughcolor=BAR_BG,
                                    highlightthickness=0, font=self._fs, showvalue=True)
         self._master_sl.pack(side="left", padx=6)
-        self._master.trace_add("write", lambda *_: self._on_master())
+        self._master_us.trace_add("write", lambda *_: self._on_all_motors())
 
-        self._bias_vars = []; self._bias_sls = []
+        # Per-motor sliders
+        self._motor_vars = []
+        self._motor_sls  = []
         for i in range(4):
             row = tk.Frame(right, bg=PANEL); row.pack(fill="x", padx=14, pady=2)
             tk.Label(row, text=f"M{i} {MOTOR_LABELS[i]}", bg=PANEL, fg=LO, font=self._fs,
-                     width=10, anchor="e").pack(side="left")
-            v = tk.DoubleVar(value=0.0)
-            sl = tk.Scale(row, variable=v, from_=-1.0, to=1.0, resolution=0.01,
+                     width=12, anchor="e").pack(side="left")
+            v = tk.IntVar(value=1000)
+            sl = tk.Scale(row, variable=v, from_=1000, to=2000, resolution=10,
                           orient="horizontal", length=200, state="disabled",
                           bg=PANEL, fg=HI, troughcolor=BAR_BG,
                           highlightthickness=0, font=self._fs, showvalue=True)
             sl.pack(side="left", padx=6)
-            self._bias_vars.append(v); self._bias_sls.append(sl)
+            v.trace_add("write", lambda *_, idx=i: self._send_motor_test())
+            self._motor_vars.append(v)
+            self._motor_sls.append(sl)
 
-        tk.Button(right, text="Reset sliders", bg=BORDER, fg=HI, font=self._fs,
+        tk.Button(right, text="Reset all to 1000", bg=BORDER, fg=HI, font=self._fs,
                   relief="flat", bd=0, padx=8, pady=2,
-                  command=lambda: [self._master.set(0.0)] + [v.set(0.0) for v in self._bias_vars]
+                  command=self._reset_motor_test
                   ).pack(anchor="e", padx=14, pady=10)
 
     def _draw_diagram(self, W, H):
@@ -642,45 +649,69 @@ class Dashboard(tk.Tk):
             r = int(0x3b * vn); g = int(0x82 * vn); b = int(0x2a + 0xcc * vn)
             self._diag.itemconfig(ov, fill=f"#{r:02x}{g:02x}{b:02x}")
 
+    # ─────────────────────────────────────────────────────────────────────────
+    # MOTOR TEST
+    # ─────────────────────────────────────────────────────────────────────────
     def _on_safety(self):
         if self._safe_var.get():
             self._test_chk.config(state="normal")
         else:
-            self._test_var.set(False); self._test_chk.config(state="disabled")
-            self._set_test_state("disabled")
+            self._test_var.set(False)
+            self._test_chk.config(state="disabled")
+            self._disable_motor_test()
 
     def _on_test_toggle(self):
-        self._set_test_state("normal" if self._test_var.get() else "disabled")
+        if self._test_var.get():
+            if self.armed:
+                import sys; print("Motor test blocked: FC is ARMED. Disarm first.", file=sys.stderr)
+                self._test_var.set(False)
+                return
+            self._set_motor_sliders("normal")
+        else:
+            self._disable_motor_test()
 
-    def _set_test_state(self, s):
-        self._master_sl.config(state=s)
-        for sl in self._bias_sls: sl.config(state=s)
+    def _set_motor_sliders(self, state):
+        self._master_sl.config(state=state)
+        for sl in self._motor_sls:
+            sl.config(state=state)
 
-    def _on_master(self):
-        if not self._test_var.get(): return
-        for v in self._bias_vars: v.set(0.0)
-        self._send_test()
+    def _disable_motor_test(self):
+        self._test_var.set(False)
+        self._set_motor_sliders("disabled")
+        self._msp.request(MSP_SET_MOTOR, enc_msp_set_motor([1000] * 4))
 
-    def _send_test(self):
-        thr = self._master.get()
-        rs = ps = ys = 0.0
-        for i, (rv, pv, yv) in enumerate(QUADX_VECTORS):
-            b = self._bias_vars[i].get(); rs += b*rv; ps += b*pv; ys += b*yv
-        clamp = lambda x: max(-1.0, min(1.0, x))
-        self._mav.send(pkt_manual(int(clamp(rs/4)*1000), int(clamp(ps/4)*1000),
-                                  int(thr*1000), int(clamp(ys/4)*1000), self._seq()))
+    def _on_all_motors(self):
+        if not self._test_var.get():
+            return
+        v = self._master_us.get()
+        for mv in self._motor_vars:
+            mv.set(v)
+
+    def _send_motor_test(self):
+        if not self._test_var.get():
+            return
+        us = [v.get() for v in self._motor_vars]
+        self._msp.request(MSP_SET_MOTOR, enc_msp_set_motor(us))
+
+    def _reset_motor_test(self):
+        self._master_us.set(1000)
+        for v in self._motor_vars:
+            v.set(1000)
+        self._msp.request(MSP_SET_MOTOR, enc_msp_set_motor([1000] * 4))
 
     def _upd_motors(self):
         if self._motor_g is not None:
             self._motor_g.push(*[(v + 1.0) / 2.0 for v in self.mot_norm])
             self._motor_g.redraw()
+        # Auto-disable motor test if FC arms while test is active
+        if self._test_var.get() and self.armed:
+            self._disable_motor_test()
         for i, (cv, rl, ul) in enumerate(self._mbars):
             v = self.mot_norm[i]; vn = (v+1.0)/2.0; vu = 1000+vn*1000
             h = int(vn*130)
             cv.coords("bar", 0, 130-h, 52, 130)
             rl.config(text=f"{v:+.2f}", fg=HI); ul.config(text=f"{vu:.0f}µs", fg=HI)
         self._upd_diagram()
-        if self._test_var.get(): self._send_test()
 
     # ─────────────────────────────────────────────────────────────────────────
     # SENSORS TAB
