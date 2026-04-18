@@ -320,6 +320,12 @@ struct BaroState
   float altHoldTarget = 0.f;
   float altHoldThrottle = 0.5f;
 
+  // cascaded alt hold gains — written by MavlinkManager PARAM_SET, read by AltController
+  float altKp   = 0.8f;    // outer P: altitude error [m] → vz setpoint [m/s]
+  float altKpVz = 0.3f;    // inner P: velocity error [m/s] → throttle delta
+  float altKiVz = 0.05f;   // inner I
+  float altKdVz = 0.1f;    // inner D
+
   // vertical velocity estimator
   float vzEst = 0.f; // complementary-filter estimate, m/s (positive = upward)
   float altitudePrev = 0.f; // previous altitudeFiltered for baro dv/dt

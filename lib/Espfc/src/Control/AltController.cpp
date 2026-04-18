@@ -1,0 +1,72 @@
+#include "Control/AltController.h"
+#include "Utils/Math.hpp"
+
+namespace Espfc {
+
+namespace Control {
+
+AltController::AltController(Model& model)
+  : _model(model)
+  , _vzSp(0.f)
+  , _integral(0.f)
+  , _prevErr(0.f)
+  , _throttleDelta(0.f)
+  , _lastOuterUs(0)
+  , _dt(0.001f)
+{}
+
+void AltController::init()
+{
+  _vzSp          = 0.f;
+  _integral      = 0.f;
+  _prevErr       = 0.f;
+  _throttleDelta = 0.f;
+  _lastOuterUs   = 0;
+  _dt = _model.state.loopTimer.rate > 0u
+          ? 1.0f / static_cast<float>(_model.state.loopTimer.rate)
+          : 0.001f;
+}
+
+void AltController::update(float altTarget)
+{
+  const auto& baro = _model.state.baro;
+  const uint32_t now = micros();
+
+  // Outer loop: ~10 Hz, altitude error → velocity setpoint
+  // Gate on bias convergence (altitudeBiasSamples == 0) and 100 ms interval.
+  if(baro.altitudeBiasSamples == 0 && (now - _lastOuterUs) >= 100000u)
+  {
+    _vzSp = baro.altKp * (altTarget - baro.altitudeFiltered);
+    _vzSp = Utils::clamp(_vzSp, -2.0f, 2.0f);
+    _lastOuterUs = now;
+  }
+
+  // Inner loop: every tick, velocity error → throttle delta
+  const float err   = _vzSp - baro.vzEst;
+  const float pTerm = baro.altKpVz * err;
+  const float dTerm = baro.altKdVz * (err - _prevErr) / _dt;
+
+  // Anti-windup: freeze integrator when output magnitude would exceed 0.9
+  const float outputPreClamp = pTerm + _integral + dTerm;
+  if(fabsf(outputPreClamp) <= 0.9f)
+  {
+    _integral += baro.altKiVz * err * _dt;
+  }
+
+  _throttleDelta = Utils::clamp(pTerm + _integral + dTerm, -0.4f, 0.4f);
+  _prevErr = err;
+}
+
+float AltController::getThrottleDelta() const
+{
+  return _throttleDelta;
+}
+
+float AltController::getDt() const
+{
+  return _dt;
+}
+
+}
+
+}
