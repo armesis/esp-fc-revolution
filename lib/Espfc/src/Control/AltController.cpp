@@ -46,9 +46,9 @@ void AltController::update(float altTarget)
   const float pTerm = baro.altKpVz * err;
   const float dTerm = baro.altKdVz * (err - _prevErr) / _dt;
 
-  // Anti-windup: freeze integrator when output magnitude would exceed 0.9
+  // Anti-windup: freeze integrator when output magnitude would exceed 0.4
   const float outputPreClamp = pTerm + _integral + dTerm;
-  if(fabsf(outputPreClamp) <= 0.9f)
+  if(fabsf(outputPreClamp) <= 0.4f)
   {
     _integral += baro.altKiVz * err * _dt;
   }
