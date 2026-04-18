@@ -879,6 +879,11 @@ void MavlinkManager::publish(size_t portIndex, Device::SerialDevice& stream)
     frameLen = encodeNamedValueFloat(nvf, _model.state.mavlink.sysid, _model.state.mavlink.compid, ch.txSequence, frame, sizeof(frame));
     if(frameLen > 0) stream.write(frame, frameLen);
 
+    std::strncpy(nvf.name, "VZ_EST", sizeof(nvf.name));
+    nvf.value = _model.state.baro.vzEst;
+    frameLen = encodeNamedValueFloat(nvf, _model.state.mavlink.sysid, _model.state.mavlink.compid, ch.txSequence, frame, sizeof(frame));
+    if(frameLen > 0) stream.write(frame, frameLen);
+
     _model.state.mavlink.lastBaroTelemetryUs = now;
   }
 
