@@ -8,7 +8,7 @@ namespace Espfc::Mavlink {
 
 namespace {
 
-constexpr size_t PARAM_COUNT = 18;
+constexpr size_t PARAM_COUNT = 19;
 
 const char * paramNameByIndex(uint16_t index)
 {
@@ -28,10 +28,11 @@ const char * paramNameByIndex(uint16_t index)
     case 11: return "FC_Y_P";
     case 12: return "FC_Y_I";
     case 13: return "FC_Y_D";
-    case 14: return "FC_ALT_P";
-    case 15: return "FC_ALT_I";
-    case 16: return "FC_ALT_D";
-    case 17: return "FC_ALT_EN";
+    case 14: return "ALT_KP";
+    case 15: return "ALT_KP_VZ";
+    case 16: return "ALT_KI_VZ";
+    case 17: return "ALT_KD_VZ";
+    case 18: return "FC_ALT_EN";
     default: return nullptr;
   }
 }
@@ -263,18 +264,18 @@ void MavlinkManager::handleParamSet(size_t portIndex, const ParamSetMessage& msg
       _model.config.pid[FC_PID_YAW].D = Utils::clamp(lrintf(msg.paramValue), 0l, 1000l);
       break;
     case 14:
-      _model.config.pid[FC_PID_ALT].P = Utils::clamp(lrintf(msg.paramValue), 0l, 1000l);
-      _model.state.outerPid[AXIS_THRUST].Kp = (float)_model.config.pid[FC_PID_ALT].P * ALT_PTERM_SCALE;
+      _model.state.baro.altKp = msg.paramValue;
       break;
     case 15:
-      _model.config.pid[FC_PID_ALT].I = Utils::clamp(lrintf(msg.paramValue), 0l, 1000l);
-      _model.state.outerPid[AXIS_THRUST].Ki = (float)_model.config.pid[FC_PID_ALT].I * ALT_ITERM_SCALE;
+      _model.state.baro.altKpVz = msg.paramValue;
       break;
     case 16:
-      _model.config.pid[FC_PID_ALT].D = Utils::clamp(lrintf(msg.paramValue), 0l, 1000l);
-      _model.state.outerPid[AXIS_THRUST].Kd = (float)_model.config.pid[FC_PID_ALT].D * ALT_DTERM_SCALE;
+      _model.state.baro.altKiVz = msg.paramValue;
       break;
     case 17:
+      _model.state.baro.altKdVz = msg.paramValue;
+      break;
+    case 18:
       _model.state.baro.altHoldEnabled = (msg.paramValue >= 0.5f);
       break;
     default:
@@ -686,15 +687,18 @@ bool MavlinkManager::buildParamValueByIndex(uint16_t index, ParamValueMessage& o
       out.paramValue = static_cast<float>(_model.config.pid[FC_PID_YAW].D);
       return true;
     case 14:
-      out.paramValue = static_cast<float>(_model.config.pid[FC_PID_ALT].P);
+      out.paramValue = _model.state.baro.altKp;
       return true;
     case 15:
-      out.paramValue = static_cast<float>(_model.config.pid[FC_PID_ALT].I);
+      out.paramValue = _model.state.baro.altKpVz;
       return true;
     case 16:
-      out.paramValue = static_cast<float>(_model.config.pid[FC_PID_ALT].D);
+      out.paramValue = _model.state.baro.altKiVz;
       return true;
     case 17:
+      out.paramValue = _model.state.baro.altKdVz;
+      return true;
+    case 18:
       out.paramValue = _model.state.baro.altHoldEnabled ? 1.f : 0.f;
       return true;
     default:
