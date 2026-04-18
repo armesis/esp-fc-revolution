@@ -119,6 +119,19 @@ void BaroSensor::updateAltitude()
   _model.state.baro.altitude = _altitudeFilter.update(altitudeBiasCorrected);
   _model.state.baro.altitudeFiltered = _model.state.baro.altitudeIirFilter.update(altitudeBiasCorrected);
 
+  // Vertical velocity estimate — complementary filter (α=0.02: mostly accel short-term, baro long-term)
+  {
+    constexpr float ALPHA_BARO = 0.02f;
+    const float dt = _model.state.baro.rate > 0 ? 1.0f / _model.state.baro.rate : 0.01f;
+    const float vz_baro = (_model.state.baro.altitudeFiltered - _model.state.baro.altitudePrev) / dt;
+    const VectorFloat accelWorld = _model.state.accel.adc.getRotated(_model.state.attitude.quaternion);
+    const float az_world = accelWorld.z - ACCEL_G;
+    _model.state.baro.vzEst =
+        ALPHA_BARO * vz_baro
+        + (1.0f - ALPHA_BARO) * (_model.state.baro.vzEst + az_world * dt);
+    _model.state.baro.altitudePrev = _model.state.baro.altitudeFiltered;
+  }
+
   if(_model.config.debug.mode == DEBUG_BARO)
   {
     _model.state.debug[0] = lrintf((_model.state.baro.altitudeRaw - _model.state.baro.altitudeBias) * 100.f); // cm
