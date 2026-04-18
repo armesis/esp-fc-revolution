@@ -319,6 +319,10 @@ struct BaroState
   bool altHoldInit = false;
   float altHoldTarget = 0.f;
   float altHoldThrottle = 0.5f;
+
+  // vertical velocity estimator
+  float vzEst       = 0.f;  // complementary-filter estimate, m/s (positive = upward)
+  float altitudePrev = 0.f; // previous altitudeFiltered for baro dv/dt
 };
 
 struct GyroState
