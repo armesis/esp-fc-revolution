@@ -264,16 +264,20 @@ void MavlinkManager::handleParamSet(size_t portIndex, const ParamSetMessage& msg
       _model.config.pid[FC_PID_YAW].D = Utils::clamp(lrintf(msg.paramValue), 0l, 1000l);
       break;
     case 14:
-      _model.state.baro.altKp = msg.paramValue;
+      if(std::isfinite(msg.paramValue) && msg.paramValue >= 0.f)
+        _model.state.baro.altKp = msg.paramValue;
       break;
     case 15:
-      _model.state.baro.altKpVz = msg.paramValue;
+      if(std::isfinite(msg.paramValue) && msg.paramValue >= 0.f)
+        _model.state.baro.altKpVz = msg.paramValue;
       break;
     case 16:
-      _model.state.baro.altKiVz = msg.paramValue;
+      if(std::isfinite(msg.paramValue) && msg.paramValue >= 0.f)
+        _model.state.baro.altKiVz = msg.paramValue;
       break;
     case 17:
-      _model.state.baro.altKdVz = msg.paramValue;
+      if(std::isfinite(msg.paramValue) && msg.paramValue >= 0.f)
+        _model.state.baro.altKdVz = msg.paramValue;
       break;
     case 18:
       _model.state.baro.altHoldEnabled = (msg.paramValue >= 0.5f);
