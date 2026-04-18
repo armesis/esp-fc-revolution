@@ -39,6 +39,7 @@
       </visual>
 
       <sensor name="imu_sensor" type="imu">
+        <pose>0 0 0 3.14159265 0 0</pose>
         <always_on>1</always_on>
         <update_rate>250</update_rate>
         <imu>
