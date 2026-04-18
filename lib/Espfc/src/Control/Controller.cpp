@@ -5,7 +5,7 @@ namespace Espfc {
 
 namespace Control {
 
-Controller::Controller(Model& model): _model(model) {}
+Controller::Controller(Model& model): _model(model), _altController(model) {}
 
 int Controller::begin()
 {
@@ -146,38 +146,38 @@ void FAST_CODE_ATTR Controller::altHoldLoop()
   if(!_model.state.baro.present) return;
 
   auto& baro = _model.state.baro;
-  auto& pid  = _model.state.outerPid[AXIS_THRUST];
 
-  // Clear stale hold state whenever disarmed so re-arm always gets a fresh init.
+  // Reset on disarm.
   if(!_model.isModeActive(MODE_ARMED))
   {
     if(baro.altHoldInit)
     {
       baro.altHoldInit = false;
-      pid.iTerm = 0.f;
+      _altController.init();
     }
     return;
   }
 
+  // Reset when alt hold is disabled.
   if(!baro.altHoldEnabled)
   {
     if(baro.altHoldInit)
     {
       baro.altHoldInit = false;
-      pid.iTerm = 0.f;
+      _altController.init();
     }
     return;
   }
 
+  // First tick after enable: latch target to current altitude and reset controller state.
   if(!baro.altHoldInit)
   {
-    baro.altHoldTarget   = baro.altitudeFiltered;
-    baro.altHoldThrottle = Utils::clamp(_model.state.input.ch[AXIS_THRUST], 0.f, 1.f);
-    baro.altHoldInit     = true;
-    pid.iTerm            = 0.f;
-    pid.prevMeasurement  = baro.altitudeFiltered; // prevent D-term spike on first update
+    baro.altHoldTarget = baro.altitudeFiltered;
+    baro.altHoldInit   = true;
+    _altController.init();
   }
 
+  // Stick outside deadband adjusts the altitude target.
   const float stick = _model.state.input.ch[AXIS_THRUST] - 0.5f;
   constexpr float DEADBAND  = 0.05f;
   constexpr float MAX_CLIMB = 2.0f; // m/s
@@ -185,14 +185,14 @@ void FAST_CODE_ATTR Controller::altHoldLoop()
   {
     const float sign = stick > 0.f ? 1.f : -1.f;
     const float rate = (fabsf(stick) - DEADBAND) / (0.5f - DEADBAND) * MAX_CLIMB * sign;
-    baro.altHoldTarget += rate * _model.state.outerPid[AXIS_THRUST].dt;
+    baro.altHoldTarget += rate * _altController.getDt();
     baro.altHoldTarget  = Utils::clamp(baro.altHoldTarget, 0.f, 50.f);
   }
 
-  const float correction = _model.state.outerPid[AXIS_THRUST].update(
-      baro.altHoldTarget, baro.altitudeFiltered);
-  _model.state.setpoint.rate[AXIS_THRUST] = Utils::clamp(
-      baro.altHoldThrottle + correction, 0.f, 1.f);
+  _altController.update(baro.altHoldTarget);
+  // Throttle baseline is 0.5 (stick centre). The I-term integrates to find hover throttle.
+  _model.state.setpoint.rate[AXIS_THRUST] =
+      Utils::clamp(0.5f + _altController.getThrottleDelta(), 0.f, 1.f);
 }
 
 void FAST_CODE_ATTR Controller::innerLoop()

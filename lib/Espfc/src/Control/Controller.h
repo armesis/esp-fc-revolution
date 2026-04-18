@@ -2,6 +2,7 @@
 
 #include "Model.h"
 #include "Control/Rates.h"
+#include "Control/AltController.h"
 
 namespace Espfc {
 
@@ -28,6 +29,7 @@ class Controller
     Model& _model;
     Rates _rates;
     Utils::Filter _speedFilter;
+    AltController _altController;
 };
 
 }
