@@ -314,6 +314,7 @@ void MavlinkManager::handleHilSensor(const HilSensorMessage& msg)
   _model.state.baro.altitudeRaw = msg.pressureAlt;
   _model.state.baro.altitude = msg.pressureAlt;
   _model.state.baro.altitudeFiltered = _model.state.baro.altitudeIirFilter.update(msg.pressureAlt);
+  _model.state.baro.sampleCount++;
   _model.state.baro.present = true;
 }
 
@@ -877,18 +878,18 @@ void MavlinkManager::publish(size_t portIndex, Device::SerialDevice& stream)
     size_t frameLen = encodeNamedValueFloat(nvf, _model.state.mavlink.sysid, _model.state.mavlink.compid, ch.txSequence, frame, sizeof(frame));
     if(frameLen > 0) stream.write(frame, frameLen);
 
-    std::strncpy(nvf.name, "BARO_FILT", sizeof(nvf.name));
-    nvf.value = _model.state.baro.altitudeFiltered;
+    std::strncpy(nvf.name, "ALT_EST", sizeof(nvf.name));
+    nvf.value = _model.state.altEst.z;
     frameLen = encodeNamedValueFloat(nvf, _model.state.mavlink.sysid, _model.state.mavlink.compid, ch.txSequence, frame, sizeof(frame));
     if(frameLen > 0) stream.write(frame, frameLen);
 
     std::strncpy(nvf.name, "ALT_TARGET", sizeof(nvf.name));
-    nvf.value = _model.state.baro.altHoldEnabled ? _model.state.baro.altHoldTarget : _model.state.baro.altitudeFiltered;
+    nvf.value = _model.state.baro.altHoldEnabled ? _model.state.baro.altHoldTarget : _model.state.altEst.z;
     frameLen = encodeNamedValueFloat(nvf, _model.state.mavlink.sysid, _model.state.mavlink.compid, ch.txSequence, frame, sizeof(frame));
     if(frameLen > 0) stream.write(frame, frameLen);
 
     std::strncpy(nvf.name, "VZ_EST", sizeof(nvf.name));
-    nvf.value = _model.state.baro.vzEst;
+    nvf.value = _model.state.altEst.vz;
     frameLen = encodeNamedValueFloat(nvf, _model.state.mavlink.sysid, _model.state.mavlink.compid, ch.txSequence, frame, sizeof(frame));
     if(frameLen > 0) stream.write(frame, frameLen);
 

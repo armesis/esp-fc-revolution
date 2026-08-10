@@ -90,6 +90,16 @@ void Actuator::updateArmingDisabled()
   _model.state.i2cErrorDelta = 0;
   const bool mavlinkCommandArmBypass = _model.state.mavlink.hilMode && _model.state.mavlink.commandArmSwitch;
 
+  // Never arm before real control input has arrived. Every AUX channel boots at
+  // its neutral (1500), which sits inside the default ARM range, and
+  // processInputs() discards the first few frames — so in the window before
+  // RX-loss detection engages, nothing else says no. Observed in SITL:
+  // MODE_ARMED active for ~64 ms from power-on with motors commanded to idle
+  // and no arm request of any kind (issue S5). A MAVLink arm command is an
+  // explicit request and passes.
+  _model.setArmingDisabled(ARMING_DISABLED_BOOT_GRACE_TIME,
+    _model.state.input.frameCount < 5 && !_model.state.mavlink.commandArmSwitch);
+
   _model.setArmingDisabled(ARMING_DISABLED_NO_GYRO,        !_model.state.gyro.present || errors);
   _model.setArmingDisabled(ARMING_DISABLED_FAILSAFE,        _model.state.failsafe.phase != FC_FAILSAFE_IDLE && !mavlinkCommandArmBypass);
   _model.setArmingDisabled(ARMING_DISABLED_RX_FAILSAFE,    (_model.state.input.rxLoss || _model.state.input.rxFailSafe) && !mavlinkCommandArmBypass);

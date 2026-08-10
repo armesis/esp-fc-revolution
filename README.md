@@ -23,6 +23,18 @@ The mini, DIY, Low cost, ESP32 based, high performance flight controller for hob
 * Buzzer, Led and voltage monitor
 * Failsafe mode
 
+# Fork development
+
+This fork is being extended with cascaded velocity/position control for autonomous
+flight. If you are working on that, start with:
+
+ * [Project Context](/docs/context.md) — goals, current state, design principles
+ * [Architecture](/docs/architecture.md) — how the running system fits together
+ * [Glossary](/docs/glossary.md) — Betaflight / PX4 / MAVLink terms reconciled
+ * [Open Issues](/docs/open-issues.md) — technical debt register
+ * [Autonomy Roadmap](/docs/roadmap-autonomy.md) — phases and exit criteria
+ * [Documentation Index](/docs/README.md) — everything else
+
 # Documentation
 
 In this repository you can find firmware code that allows you to build your own flight controller. For convenience it mimics Betaflight 4.2 compability, so that it can be configured using [betaflight-configurator](https://github.com/betaflight/betaflight-configurator). Also [online blackbox-log-viewer](https://blackbox.betaflight.com/) can be used to analyze blackbox logs. In most aspects it is similar to Betaflight, so that many configuration and tuning advices are helpfull here too. But you must be aware, that this software is not the same as Betaflight, there are some limitations and differences in functionality and performance.

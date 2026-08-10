@@ -43,10 +43,19 @@ size_t encodeFrameV2(uint32_t msgid, uint8_t crcExtra, const uint8_t* payload, u
 
 }
 
+// MAVLink 2 truncates trailing zero bytes from a payload, so an inbound message
+// is routinely shorter than its full definition — a HIL_SENSOR from pymavlink or
+// PX4 arrives as 62 bytes rather than 65 whenever its id and the high bytes of
+// fields_updated are zero. Parser::finish() zero-extends every frame's payload
+// to the full buffer, so decoders below read fixed offsets unconditionally and
+// a truncated field correctly reads back as zero.
+//
+// Rejecting short payloads here (which is what this file used to do) silently
+// drops messages from every standards-compliant sender. See issue M1.
+
 bool decodeHilSensor(const Frame& frame, HilSensorMessage& msg)
 {
   if(frame.msgid != MSG_HIL_SENSOR) return false;
-  if(frame.payload_len < 64) return false;
 
   const uint8_t* p = frame.payload.data();
   msg.timeUsec = readU64(p + 0);
@@ -71,7 +80,6 @@ bool decodeHilSensor(const Frame& frame, HilSensorMessage& msg)
 bool decodeParamRequestList(const Frame& frame, ParamRequestListMessage& msg)
 {
   if(frame.msgid != MSG_PARAM_REQUEST_LIST) return false;
-  if(frame.payload_len < 2) return false;
 
   const uint8_t* p = frame.payload.data();
   msg.targetSystem = p[0];
@@ -82,7 +90,6 @@ bool decodeParamRequestList(const Frame& frame, ParamRequestListMessage& msg)
 bool decodeParamRequestRead(const Frame& frame, ParamRequestReadMessage& msg)
 {
   if(frame.msgid != MSG_PARAM_REQUEST_READ) return false;
-  if(frame.payload_len < 20) return false;
 
   const uint8_t* p = frame.payload.data();
   msg.paramIndex = readI16(p + 0);
@@ -95,7 +102,6 @@ bool decodeParamRequestRead(const Frame& frame, ParamRequestReadMessage& msg)
 bool decodeParamSet(const Frame& frame, ParamSetMessage& msg)
 {
   if(frame.msgid != MSG_PARAM_SET) return false;
-  if(frame.payload_len < 23) return false;
 
   const uint8_t* p = frame.payload.data();
   msg.paramValue = readF32(p + 0);
@@ -109,7 +115,6 @@ bool decodeParamSet(const Frame& frame, ParamSetMessage& msg)
 bool decodeRcChannels(const Frame& frame, RcChannelsMessage& msg)
 {
   if(frame.msgid != MSG_RC_CHANNELS) return false;
-  if(frame.payload_len < 42) return false;
 
   const uint8_t* p = frame.payload.data();
   msg.timeBootMs = readU32(p + 0);
@@ -125,7 +130,6 @@ bool decodeRcChannels(const Frame& frame, RcChannelsMessage& msg)
 bool decodeManualControl(const Frame& frame, ManualControlMessage& msg)
 {
   if(frame.msgid != MSG_MANUAL_CONTROL) return false;
-  if(frame.payload_len < 11) return false;
 
   const uint8_t* p = frame.payload.data();
   msg.x = readI16(p + 0);
@@ -140,7 +144,6 @@ bool decodeManualControl(const Frame& frame, ManualControlMessage& msg)
 bool decodeCommandInt(const Frame& frame, CommandIntMessage& msg)
 {
   if(frame.msgid != MSG_COMMAND_INT) return false;
-  if(frame.payload_len < 35) return false;
 
   const uint8_t* p = frame.payload.data();
   msg.param1 = readF32(p + 0);
@@ -162,7 +165,6 @@ bool decodeCommandInt(const Frame& frame, CommandIntMessage& msg)
 bool decodeCommandLong(const Frame& frame, CommandLongMessage& msg)
 {
   if(frame.msgid != MSG_COMMAND_LONG) return false;
-  if(frame.payload_len < 33) return false;
 
   const uint8_t* p = frame.payload.data();
   msg.param1 = readF32(p + 0);

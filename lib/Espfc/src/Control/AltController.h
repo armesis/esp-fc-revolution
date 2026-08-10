@@ -18,7 +18,9 @@ public:
   // altTarget: desired altitude in metres (baro-frame, adjusted by stick).
   void update(float altTarget);
 
-  // Throttle correction output. Range [-0.4, +0.4]. Add to 0.5f for final throttle.
+  // Throttle command, in the pipeline's [-1, +1] units (centre stick is 0,
+  // idle -1, full +1). Clamped to +/-0.8. Written straight to
+  // setpoint.rate[AXIS_THRUST] — there is no baseline to add.
   float getThrottleDelta() const;
 
   // Inner loop dt = 1 / loopTimer.rate. Used by altHoldLoop() for stick rate integration.

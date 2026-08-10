@@ -136,6 +136,15 @@ bool Parser::finish(Frame& out)
   {
     out.payload[i] = _payload[i];
   }
+  // MAVLink 2 senders drop trailing zero bytes from the payload, so a message
+  // arrives shorter than its full definition whenever its last fields are
+  // zero. The protocol requires the receiver to zero-extend before decoding.
+  // Doing it here means every decoder can read its fields at fixed offsets
+  // without each one having to know the truncation rule (issue M1).
+  for(size_t i = _payloadLen; i < out.payload.size(); i++)
+  {
+    out.payload[i] = 0;
+  }
 
   reset();
   return true;

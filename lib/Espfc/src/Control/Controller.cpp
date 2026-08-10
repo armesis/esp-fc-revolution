@@ -172,27 +172,33 @@ void FAST_CODE_ATTR Controller::altHoldLoop()
   // First tick after enable: latch target to current altitude and reset controller state.
   if(!baro.altHoldInit)
   {
-    baro.altHoldTarget = baro.altitudeFiltered;
+    baro.altHoldTarget = _model.state.altEst.z;
     baro.altHoldInit   = true;
     _altController.init();
   }
 
-  // Stick outside deadband adjusts the altitude target.
-  const float stick = _model.state.input.ch[AXIS_THRUST] - 0.5f;
-  constexpr float DEADBAND  = 0.05f;
-  constexpr float MAX_CLIMB = 2.0f; // m/s
+  // Throttle is in [-1, +1] throughout this pipeline, not [0, 1] — centre
+  // stick is 0, idle is -1, full is +1. See Mixer::limitThrust, which says so
+  // explicitly. This code previously assumed [0, 1] (issue A8), which put its
+  // hover baseline at 75% throttle and its lowest reachable output at 55%, so
+  // the aircraft could only ever climb.
+  const float stick = _model.state.input.ch[AXIS_THRUST];
+  constexpr float DEADBAND  = 0.10f; // of full stick travel
+  constexpr float MAX_CLIMB = 2.0f;  // m/s
   if(fabsf(stick) > DEADBAND)
   {
     const float sign = stick > 0.f ? 1.f : -1.f;
-    const float rate = (fabsf(stick) - DEADBAND) / (0.5f - DEADBAND) * MAX_CLIMB * sign;
+    const float rate = (fabsf(stick) - DEADBAND) / (1.0f - DEADBAND) * MAX_CLIMB * sign;
     baro.altHoldTarget += rate * _altController.getDt();
     baro.altHoldTarget  = Utils::clamp(baro.altHoldTarget, 0.f, 50.f);
   }
 
   _altController.update(baro.altHoldTarget);
-  // Throttle baseline is 0.5 (stick centre). The I-term integrates to find hover throttle.
+  // Baseline is centre stick (0). The I-term integrates to find hover thrust,
+  // which sits near 0 for a well-matched airframe and lower for an overpowered
+  // one.
   _model.state.setpoint.rate[AXIS_THRUST] =
-      Utils::clamp(0.5f + _altController.getThrottleDelta(), 0.f, 1.f);
+      Utils::clamp(_altController.getThrottleDelta(), -1.f, 1.f);
 }
 
 void FAST_CODE_ATTR Controller::innerLoop()
