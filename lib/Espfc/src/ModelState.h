@@ -314,6 +314,11 @@ struct BaroState
   int32_t altitudeBiasSamples;
   Utils::Filter altitudeIirFilter; // owned here so both BaroSensor and HIL paths can use it
 
+  // Incremented once per new altitude sample, whatever produced it (the baro
+  // driver on hardware, MAVLink HIL_SENSOR in SITL). AltitudeEstimator uses
+  // this to tell a fresh sample from a repeated read.
+  uint32_t sampleCount = 0;
+
   // altitude hold state
   bool altHoldEnabled = false;
   bool altHoldInit = false;
@@ -325,10 +330,15 @@ struct BaroState
   float altKpVz = 0.3f;    // inner P: velocity error [m/s] → throttle delta
   float altKiVz = 0.05f;   // inner I
   float altKdVz = 0.1f;    // inner D
+};
 
-  // vertical velocity estimator
-  float vzEst = 0.f; // complementary-filter estimate, m/s (positive = upward)
-  float altitudePrev = 0.f; // previous altitudeFiltered for baro dv/dt
+// Output of Control::AltitudeEstimator. Both quantities are positive up and
+// relative to the reference captured at startup.
+struct AltitudeEstimateState
+{
+  float z = 0.f;      // height [m]
+  float vz = 0.f;     // climb rate [m/s]
+  bool valid = false; // reference converged; nothing may act on z/vz until true
 };
 
 struct GyroState
@@ -548,6 +558,7 @@ struct ModelState
   FailsafeState failsafe;
 
   AttitudeState attitude;
+  AltitudeEstimateState altEst;
   RotationMatrixFloat boardAlignment;
 
   SetpointState setpoint;

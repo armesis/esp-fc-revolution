@@ -172,7 +172,7 @@ void FAST_CODE_ATTR Controller::altHoldLoop()
   // First tick after enable: latch target to current altitude and reset controller state.
   if(!baro.altHoldInit)
   {
-    baro.altHoldTarget = baro.altitudeFiltered;
+    baro.altHoldTarget = _model.state.altEst.z;
     baro.altHoldInit   = true;
     _altController.init();
   }

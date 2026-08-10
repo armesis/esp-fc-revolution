@@ -2,7 +2,7 @@
 
 namespace Espfc {
 
-SensorManager::SensorManager(Model& model): _model(model), _gyro(model), _accel(model), _mag(model), _baro(model), _voltage(model), _fusion(model), _fusionUpdate(false) {}
+SensorManager::SensorManager(Model& model): _model(model), _gyro(model), _accel(model), _mag(model), _baro(model), _voltage(model), _fusion(model), _altitude(model), _fusionUpdate(false) {}
 
 int SensorManager::begin()
 {
@@ -12,6 +12,7 @@ int SensorManager::begin()
   _baro.begin();
   _voltage.begin();
   _fusion.begin();
+  _altitude.begin();
   _button.begin(_model.config.pin[PIN_BUTTON]);
 
   return 1;
@@ -46,6 +47,9 @@ int FAST_CODE_ATTR SensorManager::read()
 int FAST_CODE_ATTR SensorManager::preLoop()
 {
   _gyro.filter();
+  // Runs on every control tick in both the single-core and multi-core paths.
+  // It measures its own dt, so the differing call rates are handled.
+  _altitude.update();
   if(_model.state.gyro.biasSamples == 0)
   {
     _model.state.gyro.biasSamples = -1;

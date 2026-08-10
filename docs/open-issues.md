@@ -9,9 +9,9 @@ Status values: **open** · **in progress** · **resolved** · **wontfix**
 
 ## A — Control & estimation correctness
 
-### A1 · Contradictory vertical-acceleration sign fixes — **open** · high
-The last two commits on the branch fix the *same symptom* in two *different*
-places, in a way that is very likely now double-corrected:
+### A1 · Contradictory vertical-acceleration sign fixes — **resolved** 2026-08-10
+**Finding.** Two consecutive commits fixed the *same symptom* in two *different*
+places, leaving the system double-corrected:
 
 - `21540b8 fix(baro): flip az_world sign` changed
   `az_world = accelWorld.z - ACCEL_G` → `+ ACCEL_G` in `BaroSensor.cpp:129`.
@@ -32,10 +32,21 @@ Two problems:
    destabilise attitude control in simulation, or be silently cancelled by some
    other sign error.
 
-**Action:** pick one convention (recommend: standard specific force, `- ACCEL_G`
-in firmware, no IMU pose rotation in the SDF), fix any axis mapping needed in the
-*bridge*, and add a host test that asserts `vzEst ≈ 0` for a hovering aircraft and
-`> 0` while climbing.
+**Resolution:** standard specific force adopted, `- ACCEL_G` in firmware, IMU
+pose rotation removed from the SDF. `tests/test_altitude_estimator.cpp` pins the
+convention against upstream's own at-rest default and calibration logic, and
+covers level / climbing / free-fall / tilted cases.
+
+Investigating this turned up the actual root cause, which was not a sign at all —
+see **A7**. The `+ ACCEL_G` commit was treating a symptom of a dead estimator.
+
+⚠️ **Unverified:** the SDF change cannot be tested without Gazebo, which is not
+available in the development container. The reasoning is that Gazebo's IMU
+reports specific force in the sensor frame — +9.81 on Z at rest for an unrotated
+Z-up sensor — which matches the firmware convention exactly, and that the π
+rotation about X was additionally inverting gyro Y and Z (the bridge passes
+`angular_velocity` through unmodified, `espfc_gz_bridge.cpp:607-609`). Needs a
+Gazebo run to confirm.
 
 ### A2 · Two competing altitude controllers — **open** · high
 `Control/AltController` (cascaded, writes `setpoint.rate[AXIS_THRUST]` as
@@ -62,31 +73,56 @@ in `Actuator`'s mode-activation and arming logic.
 **Action:** wire the mode properly through `isModeActive(MODE_ALTITUDE_HOLD)` and
 make the MAVLink param a *secondary* way to set the same flag.
 
+### A7 · The vertical velocity estimate was dead in SITL — **resolved** 2026-08-10 · high
+Found while investigating A1, and the real cause of the alt-hold misbehaviour
+that A1's two commits were chasing.
+
+`vzEst` was computed in `BaroSensor::updateAltitude()`. That method is only
+reached from `BaroSensor::read()`, which returns immediately when there is no
+barometer *device* — and in SITL there is none: altitude arrives over MAVLink and
+`MavlinkManager::handleHilSensor()` writes `BaroState` directly. `BaroSensor::begin()`
+returns early for the same reason.
+
+So in every SITL session to date:
+- `vzEst` was permanently `0.0`, meaning the cascaded controller's inner loop had
+  **no velocity feedback at all** — it degenerated into P+I+D on the outer loop's
+  own 10 Hz staircase output, which is the single-loop behaviour the cascade was
+  built to replace;
+- `altitudeBiasSamples` was never initialised by `BaroSensor::begin()`, so the
+  outer loop's convergence gate was passing on an uninitialised value.
+
+**Resolution:** estimation extracted to `Control::AltitudeEstimator`, which runs
+on the control tick and consumes `baro.altitudeRaw` + a new `baro.sampleCount`,
+so it works identically whether samples come from a driver or from MAVLink. It
+owns its own ground reference, so it no longer depends on `altitudeBias`.
+Regression test: `test_works_when_altitude_arrives_over_mavlink`.
+
 ### A4 · `AltController` outer loop is P-only with no feedforward — **open** · low
 Acceptable for a first cut, but it means steady-state altitude error is rejected
 only by the inner loop's integrator, which is also carrying the hover-throttle
 trim. Expect slow settling. Revisit once A1/A2 are resolved and it can actually
 be measured.
 
-### A5 · `_dt` is captured once at `init()` — **open** · low
+### A5 · `AltController::_dt` is captured once at `init()` — **open** · low
 `AltController::init()` snapshots `1/loopTimer.rate`. The inner loop's D-term and
 integrator use that fixed value rather than measured elapsed time. Fine while the
 loop rate is stable; wrong if a tick is missed, and jitter goes straight into the
 D-term. Prefer measured `dt` with a clamp.
 
-### A6 · No `dt` guard on the vzEst complementary filter — **open** · low
-`BaroSensor::updateAltitude()` derives `dt` from `baro.rate`, not from actual
-elapsed time, and differentiates `altitudeFiltered` with it. Any baro read jitter
-appears as velocity noise.
+### A6 · No `dt` guard on the vzEst complementary filter — **resolved** 2026-08-10
+`AltitudeEstimator` measures elapsed time from `micros()` and clamps it to
+[0.1 ms, 20 ms], so a stalled loop cannot turn into a large integration step.
+Covered by `test_large_time_gap_does_not_explode`.
 
 ---
 
 ## S — Structure & layering
 
-### S1 · Control state lives in `BaroState` — **open** · high
-`ModelState.h:317–331` puts altitude-hold gains (`altKp`, `altKpVz`, `altKiVz`,
-`altKdVz`), the enable/init flags, the target, and the `vzEst` estimator state
-inside the *barometer sensor* struct. The stated reason in the design spec was
+### S1 · Control state lives in `BaroState` — **in progress** · high
+`ModelState.h` puts altitude-hold gains (`altKp`, `altKpVz`, `altKiVz`,
+`altKdVz`), the enable/init flags and the target inside the *barometer sensor*
+struct. The estimator state (`vzEst`, `altitudePrev`) has been moved out to
+`state.altEst` as part of S2; the control state has not. The stated reason in the design spec was
 "so `MavlinkManager` can set them via `Model&` without needing a new reference" —
 i.e. convenience, not design.
 
@@ -95,14 +131,14 @@ general `NavState`) and move these out. This is the enabling refactor for
 everything in Phases 2–4: horizontal position control will need the same kind of
 home, and it must not end up in `GpsState`.
 
-### S2 · Estimation embedded in a sensor driver — **open** · medium
-The `vzEst` complementary filter lives inside `BaroSensor::updateAltitude()`. It
-consumes `accel.adc` and `attitude.quaternion` — data the baro driver has no
-business knowing about — and runs at baro rate rather than the rate its
-accelerometer term needs.
-
-**Action:** extract an `AltitudeEstimator` that runs on the control tick,
-consuming baro samples when they arrive and accel every tick.
+### S2 · Estimation embedded in a sensor driver — **resolved** 2026-08-10
+Extracted to `Control::AltitudeEstimator`, called once per control tick from
+`SensorManager::preLoop()` (which is on both the single-core and multi-core
+paths). It is a two-state complementary filter: prediction integrates
+world-frame vertical acceleration every tick, correction pulls both states
+toward a zero-order-held barometer sample continuously, so the 20-50 Hz baro
+against a 1-4 kHz loop no longer produces a staircase to differentiate.
+Outputs land in `state.altEst` (`z`, `vz`, `valid`).
 
 ### S3 · `hilMode` conflates "simulated sensors" with "SITL build" — **open** · medium
 `hilMode` currently gates: sensor injection, RC source selection, failsafe

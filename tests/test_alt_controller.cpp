@@ -27,9 +27,9 @@ void prepare(Model& model)
 {
   model.state.loopTimer.rate = LOOP_RATE;
   model.state.baro.present = true;
-  model.state.baro.altitudeBiasSamples = 0;
-  model.state.baro.altitudeFiltered = 0.f;
-  model.state.baro.vzEst = 0.f;
+  model.state.altEst.valid = true;
+  model.state.altEst.z = 0.f;
+  model.state.altEst.vz = 0.f;
 }
 
 // Run the controller for a number of loop ticks, advancing the clock.
@@ -69,7 +69,7 @@ void test_below_target_commands_more_throttle()
 {
   Model model;
   prepare(model);
-  model.state.baro.altitudeFiltered = 0.f;
+  model.state.altEst.z = 0.f;
 
   AltController ctrl(model);
   ctrl.init();
@@ -82,7 +82,7 @@ void test_above_target_commands_less_throttle()
 {
   Model model;
   prepare(model);
-  model.state.baro.altitudeFiltered = 10.f;
+  model.state.altEst.z = 10.f;
 
   AltController ctrl(model);
   ctrl.init();
@@ -95,7 +95,7 @@ void test_output_is_clamped()
 {
   Model model;
   prepare(model);
-  model.state.baro.altitudeFiltered = 0.f;
+  model.state.altEst.z = 0.f;
 
   AltController ctrl(model);
   ctrl.init();
@@ -109,7 +109,7 @@ void test_integrator_does_not_wind_up()
 {
   Model model;
   prepare(model);
-  model.state.baro.altitudeFiltered = 0.f;
+  model.state.altEst.z = 0.f;
 
   AltController ctrl(model);
   ctrl.init();
@@ -120,8 +120,8 @@ void test_integrator_does_not_wind_up()
 
   // Target reached and overshot: the output must come off the rail promptly,
   // not sit saturated while a wound-up integrator unwinds.
-  model.state.baro.altitudeFiltered = 1010.f;
-  model.state.baro.vzEst = 0.f;
+  model.state.altEst.z = 1010.f;
+  model.state.altEst.vz = 0.f;
   run(ctrl, 1000.0f, 200); // 200 ms
 
   TEST_ASSERT_TRUE(ctrl.getThrottleDelta() < 0.4f);
@@ -133,7 +133,7 @@ void test_inner_loop_responds_to_velocity_estimate()
   // even when still below the target altitude.
   Model model;
   prepare(model);
-  model.state.baro.altitudeFiltered = 0.f;
+  model.state.altEst.z = 0.f;
 
   AltController slow(model);
   slow.init();
@@ -142,8 +142,8 @@ void test_inner_loop_responds_to_velocity_estimate()
 
   Model model2;
   prepare(model2);
-  model2.state.baro.altitudeFiltered = 0.f;
-  model2.state.baro.vzEst = 5.0f; // climbing much faster than commanded
+  model2.state.altEst.z = 0.f;
+  model2.state.altEst.vz = 5.0f; // climbing much faster than commanded
 
   AltController fast(model2);
   fast.init();
@@ -157,7 +157,7 @@ void test_init_clears_state()
 {
   Model model;
   prepare(model);
-  model.state.baro.altitudeFiltered = 0.f;
+  model.state.altEst.z = 0.f;
 
   AltController ctrl(model);
   ctrl.init();
@@ -168,20 +168,20 @@ void test_init_clears_state()
   TEST_ASSERT_EQUAL_FLOAT(0.f, ctrl.getThrottleDelta());
 }
 
-void test_outer_loop_waits_for_bias_convergence()
+void test_outer_loop_waits_for_estimator_validity()
 {
-  // Before the baro bias has converged, altitude is meaningless. The outer
-  // loop must not act on it.
+  // Before the estimator declares itself valid, height is meaningless. The
+  // outer loop must not act on it.
   Model model;
   prepare(model);
-  model.state.baro.altitudeBiasSamples = 40; // still converging
-  model.state.baro.altitudeFiltered = 0.f;
+  model.state.altEst.valid = false; // estimator has not converged yet
+  model.state.altEst.z = 0.f;
 
   AltController ctrl(model);
   ctrl.init();
   run(ctrl, 50.0f, 1000);
 
-  // vzSp stayed 0, vzEst is 0, so there is no error to act on.
+  // vzSp stayed 0 and vz is 0, so there is no error to act on.
   TEST_ASSERT_FLOAT_WITHIN(1e-4f, 0.f, ctrl.getThrottleDelta());
 }
 
@@ -198,6 +198,6 @@ int main()
   RUN_TEST(test_integrator_does_not_wind_up);
   RUN_TEST(test_inner_loop_responds_to_velocity_estimate);
   RUN_TEST(test_init_clears_state);
-  RUN_TEST(test_outer_loop_waits_for_bias_convergence);
+  RUN_TEST(test_outer_loop_waits_for_estimator_validity);
   return UNITY_END();
 }

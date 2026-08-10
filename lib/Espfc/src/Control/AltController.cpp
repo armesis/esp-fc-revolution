@@ -30,19 +30,20 @@ void AltController::init()
 void AltController::update(float altTarget)
 {
   const auto& baro = _model.state.baro;
+  const auto& est = _model.state.altEst;
   const uint32_t now = micros();
 
   // Outer loop: ~10 Hz, altitude error → velocity setpoint
-  // Gate on bias convergence (altitudeBiasSamples == 0) and 100 ms interval.
-  if(baro.altitudeBiasSamples == 0 && (now - _lastOuterUs) >= 100000u)
+  // Gate on the estimator declaring itself valid and a 100 ms interval.
+  if(est.valid && (now - _lastOuterUs) >= 100000u)
   {
-    _vzSp = baro.altKp * (altTarget - baro.altitudeFiltered);
+    _vzSp = baro.altKp * (altTarget - est.z);
     _vzSp = Utils::clamp(_vzSp, -2.0f, 2.0f);
     _lastOuterUs = now;
   }
 
   // Inner loop: every tick, velocity error → throttle delta
-  const float err   = _vzSp - baro.vzEst;
+  const float err   = _vzSp - est.vz;
   const float pTerm = baro.altKpVz * err;
   const float dTerm = baro.altKdVz * (err - _prevErr) / _dt;
 
