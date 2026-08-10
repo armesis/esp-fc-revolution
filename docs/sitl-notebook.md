@@ -306,3 +306,62 @@ Build and run ESP-FC on Ubuntu as a host executable, then connect it to Gazebo u
   - enabled features,
   - platform limits (gyro rate caps, etc.).
 - "Use it for runtime config" means compiling with `ESPFC_SITL` so `ModelConfig` default arrays and feature masks come from the SITL target macros.
+
+### 2026-08-10 - Step 21: Cleanup Audit, Test Harness, Two Real Bugs
+
+Session goal was to orient in the repo, write the missing structural docs, and
+start Phase 0 of the autonomy roadmap.
+
+Docs added: `docs/context.md`, `docs/architecture.md`, `docs/glossary.md`,
+`docs/open-issues.md`, `docs/roadmap-autonomy.md`, `docs/README.md`, root
+`CLAUDE.md`. `docs/superpowers/` renamed to `docs/design/`.
+
+**Finding 1 — the vertical velocity estimate was dead in SITL (A7).**
+`vzEst` was computed in `BaroSensor::updateAltitude()`, which is only reached
+from `BaroSensor::read()` — and that returns immediately when there is no baro
+*device*. SITL has none: altitude arrives over MAVLink and `MavlinkManager`
+writes `BaroState` directly. So `vzEst` was permanently 0.0 and the cascaded
+controller's inner loop had no velocity feedback at all, degenerating into the
+single-loop behaviour the cascade was built to replace. `altitudeBiasSamples`
+was likewise never initialised, so the outer loop's convergence gate was reading
+an uninitialised value.
+
+This is what the two preceding sign-flip commits (21540b8, dc9d151) were
+actually chasing. Both are reverted in effect. The convention is now back to
+standard specific force (`- ACCEL_G`), which is what upstream's own
+`AccelSensor` asserts through its +ACCEL_G at-rest default and its calibration
+seeding and subtracting the same constant. The `<pose>π 0 0</pose>` on the IMU
+in `model.sdf` is removed — it was additionally inverting gyro Y and Z, since
+the bridge passes `angular_velocity` through unmodified.
+
+Estimation extracted to `Control::AltitudeEstimator`: two-state complementary
+filter on the control tick, prediction from world-frame vertical acceleration,
+correction against a zero-order-held baro sample, measured and clamped dt, its
+own ground reference. Outputs to `state.altEst` (z, vz, valid).
+
+**Finding 2 — the FC armed itself at boot (S5, safety path).**
+Caught within a minute of the SITL scenario runner existing. With no arm request
+of any kind, `MODE_ARMED` was active for ~64 ms from power-on and motors were
+commanded to ~5.6%. Every AUX channel boots at its 1500 neutral, and the preset
+mode block binds ARM to AUX1 over 1300-2100, so AUX1 reads "armed" before any RC
+frame arrives; in that window rxLoss is undetected, throttle is low, and
+`hilMode` suppresses the calibration and motor-protocol gates. Fixed by
+asserting `ARMING_DISABLED_BOOT_GRACE_TIME` until RC frames have arrived or a
+MAVLink arm command is latched.
+
+**Test infrastructure.** Two layers, both runnable without Gazebo:
+- `tests/` — 32 host unit tests under ctest, with a controllable clock so
+  time-dependent controllers can be tested deterministically. Covers the MAVLink
+  parser/codec, the altitude controller, and the estimator.
+- `tools/sitl_scenario.py` — runs the real `espfc_sitl` binary closed-loop
+  against a vertical point-mass model over MAVLink UDP. Scenarios: boot,
+  estimator, arm, hold, noise.
+
+Both were built because **Gazebo is not installed in the development container**
+(`gz-transport13` missing, no apt). The scenario rig is a genuine substitute for
+altitude work and no substitute at all for attitude work — it models the
+vertical axis only.
+
+Status at end of session: `boot`, `estimator` and `arm` scenarios pass. `hold`
+and `noise` are written but had not been run yet. The SDF change is unverified
+and needs a Gazebo run.

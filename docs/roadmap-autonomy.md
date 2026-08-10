@@ -4,8 +4,8 @@ The staged plan from "an FC with a shaky altitude hold" to "a quad that takes of
 holds position, flies to a waypoint and lands". Each phase has an **exit
 criterion** that is a measurement, not a feeling.
 
-Status: **Phase 0 is not started.** Everything below Phase 0 is a proposal open
-for discussion — see §Decisions.
+Status: **Phase 0 in progress** (started 2026-08-10). Everything below Phase 0
+is a proposal open for discussion — see §Decisions.
 
 ---
 
@@ -18,13 +18,13 @@ problems four more times.
 
 | Step | Issue | Work |
 |---|---|---|
-| 0.1 | **A1** | Settle the accel/IMU sign convention. Standard specific force in firmware; fix the frame in the bridge, not the SDF. Add a host test that pins it. |
-| 0.2 | **T1** | Stand up a native test target for fork code. Tests for MAVLink parse, `AltController`, vz estimator. |
-| 0.3 | **S1**, **S2** | Extract `AltitudeEstimator` and `AltitudeControlState` out of `BaroState` / `BaroSensor`. |
-| 0.4 | **A2**, **A3** | One altitude controller. Delete `updateTakeoffControl()`'s control law; wire `MODE_ALTITUDE_HOLD` properly. |
-| 0.5 | **P1**, **P2** | Single parameter descriptor table backing `ModelConfig` + MAVLink + CLI. Gains persist. |
-| 0.6 | **T2**, **T3** | Scripted SITL scenario runner; CI builds SITL and runs the native tests. |
-| 0.7 | **R1–R3** | Move Python tooling to `tools/`, rename the `#`-prefixed script, retire the duplicate motor UIs. |
+| 0.1 | **A1**, **A7** | ✅ done — standard specific force in firmware, SDF pose removed, convention pinned by tests. Uncovered A7: the estimate was dead in SITL entirely. |
+| 0.2 | **T1** | ✅ done — `tests/` under ctest, 32 tests, controllable clock. |
+| 0.3 | **S1**, **S2** | 🟡 partial — `AltitudeEstimator` extracted (S2 done, A6 done). The alt-hold *gains* are still on `BaroState` (S1 open). |
+| 0.4 | **A2**, **A3** | ⬜ next — one altitude controller. Delete `updateTakeoffControl()`'s control law; wire `MODE_ALTITUDE_HOLD` properly. |
+| 0.5 | **P1**, **P2** | ⬜ Single parameter descriptor table backing `ModelConfig` + MAVLink + CLI. Gains persist. |
+| 0.6 | **T2**, **T3** | 🟡 partial — `tools/sitl_scenario.py` runs the SITL binary closed-loop headlessly (T2). CI still does not build SITL or run either suite (T3). |
+| 0.7 | **R1–R3** | 🟡 partial — `tools/` exists; the root Python scripts have not moved yet. |
 
 **Exit criterion:** `cmake --build build && ctest` green in CI; one altitude
 controller in the tree; alt-hold gains survive a reboot; a scripted SITL run
