@@ -94,7 +94,7 @@ onto each other so the same concept is not described three ways in three files.
 | **`MavlinkManager`** | Message dispatch, telemetry scheduling, parameter table — *and* a second altitude/takeoff controller (open issue **A2**). |
 | **`SerialManager`** | Routes each physical/virtual serial port to its configured function (MSP, MAVLink telemetry, blackbox…). |
 | **`FAST_CODE_ATTR`** | Macro placing hot functions in IRAM on ESP targets. No-op on SITL/RP2040. |
-| **`AXIS_THRUST`** | Index 3 in the axis/channel arrays. Note `setpoint.rate[AXIS_THRUST]` does not hold a rate at all — it holds normalised throttle `[0..1]`. Legacy naming. |
+| **`AXIS_THRUST`** | Index 3 in the axis/channel arrays. `setpoint.rate[AXIS_THRUST]` does not hold a rate at all — it holds throttle in **`[-1, +1]`** (centre stick `0`, idle `-1`, full `+1`), the same scale as `input.ch[AXIS_THRUST]` and `output.ch[AXIS_THRUST]`. Legacy naming, and a trap: see issue **A8**. |
 
 ---
 

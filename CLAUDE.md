@@ -95,7 +95,9 @@ Things that have already bitten, in this repo specifically:
 - **Baro runs at ~20–50 Hz, the control loop at 1–4 kHz.** Any controller reading a baro-derived signal every tick reads a staircase. This caused the original alt-hold failure.
 - **Accelerometer sign conventions.** Specific force vs. acceleration, body vs. world, Gazebo vs. firmware. Currently unresolved (issue **A1**). Assume nothing; write a test.
 - **`hilMode` means three different things** (simulated sensors / MAVLink RC source / arming bypass). Check which one you actually want (issue **S3**).
-- **`setpoint.rate[AXIS_THRUST]` is not a rate.** It is normalised throttle `0..1`. Legacy naming.
+- **`setpoint.rate[AXIS_THRUST]` is not a rate, and it is not `0..1`.** It is throttle in **`[-1, +1]`** — centre stick `0`, idle `-1`, full `+1` (`Mixer::limitThrust` says so). `input.ch[AXIS_THRUST]` and `output.ch[AXIS_THRUST]` use the same scale. Assuming `0..1` is what made alt hold climb forever (issue **A8**).
 - **`MODE_ALTITUDE_HOLD` is declared but unused** — alt hold is gated by `baro.altHoldEnabled`, set only over MAVLink (issue **A3**).
 - **MSP alt-hold PID tuning is a no-op.** `config.pid[FC_PID_ALT]` is orphaned dead code (issue **S4**).
+- **SITL's clock used to be a call counter.** `micros()` advanced per *call*, not per elapsed microsecond, so every rate and `dt` in simulation was meaningless (issue **M2**, fixed). If SITL timing ever looks impossible again, check `src/sitl_fake_bootstrap.cpp` first.
+- **MAVLink 2 truncates trailing zero bytes.** A decoder that requires a full-length payload silently drops messages from every compliant sender (issue **M1**, fixed). `Parser::finish()` zero-extends; decoders must not re-add length checks.
 - **Nothing in the fork's autonomy work has ever run on real hardware.** Do not write docs or commit messages that imply otherwise.

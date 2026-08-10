@@ -101,8 +101,8 @@ void test_output_is_clamped()
   ctrl.init();
   run(ctrl, 1000.0f, 20000); // absurd target, 20 s of integration
 
-  TEST_ASSERT_TRUE(ctrl.getThrottleDelta() <= 0.4f);
-  TEST_ASSERT_TRUE(ctrl.getThrottleDelta() >= -0.4f);
+  TEST_ASSERT_TRUE(ctrl.getThrottleDelta() <= 0.8f);
+  TEST_ASSERT_TRUE(ctrl.getThrottleDelta() >= -0.8f);
 }
 
 void test_integrator_does_not_wind_up()
@@ -116,7 +116,7 @@ void test_integrator_does_not_wind_up()
 
   // Saturate hard for 30 s.
   run(ctrl, 1000.0f, 30000);
-  TEST_ASSERT_FLOAT_WITHIN(1e-3f, 0.4f, ctrl.getThrottleDelta());
+  TEST_ASSERT_FLOAT_WITHIN(1e-3f, 0.8f, ctrl.getThrottleDelta());
 
   // Target reached and overshot: the output must come off the rail promptly,
   // not sit saturated while a wound-up integrator unwinds.
@@ -124,7 +124,7 @@ void test_integrator_does_not_wind_up()
   model.state.altEst.vz = 0.f;
   run(ctrl, 1000.0f, 200); // 200 ms
 
-  TEST_ASSERT_TRUE(ctrl.getThrottleDelta() < 0.4f);
+  TEST_ASSERT_TRUE(ctrl.getThrottleDelta() < 0.8f);
 }
 
 void test_inner_loop_responds_to_velocity_estimate()

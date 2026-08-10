@@ -47,14 +47,18 @@ void AltController::update(float altTarget)
   const float pTerm = baro.altKpVz * err;
   const float dTerm = baro.altKdVz * (err - _prevErr) / _dt;
 
-  // Anti-windup: freeze integrator when output magnitude would exceed 0.4
+  // Authority limit, in the pipeline's [-1, +1] throttle units: +/-0.8 spans
+  // roughly 10%..90% throttle around centre stick.
+  constexpr float AUTHORITY = 0.8f;
+
+  // Anti-windup: freeze the integrator once the output would leave the clamp.
   const float outputPreClamp = pTerm + _integral + dTerm;
-  if(fabsf(outputPreClamp) <= 0.4f)
+  if(fabsf(outputPreClamp) <= AUTHORITY)
   {
     _integral += baro.altKiVz * err * _dt;
   }
 
-  _throttleDelta = Utils::clamp(pTerm + _integral + dTerm, -0.4f, 0.4f);
+  _throttleDelta = Utils::clamp(pTerm + _integral + dTerm, -AUTHORITY, AUTHORITY);
   _prevErr = err;
 }
 

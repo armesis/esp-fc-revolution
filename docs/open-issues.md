@@ -97,6 +97,32 @@ so it works identically whether samples come from a driver or from MAVLink. It
 owns its own ground reference, so it no longer depends on `altitudeBias`.
 Regression test: `test_works_when_altitude_arrives_over_mavlink`.
 
+### A8 · Altitude hold used the wrong throttle scale — **resolved** 2026-08-10 · high
+`setpoint.rate[AXIS_THRUST]`, `output.ch[AXIS_THRUST]` and `input.ch[AXIS_THRUST]`
+are all in **[-1, +1]** — centre stick 0, idle -1, full +1. `Mixer::limitThrust`
+says so in a comment (`// thrust range is [-1, 1]`).
+
+`Controller::altHoldLoop()` assumed [0, 1] throughout:
+- `stick = input.ch[AXIS_THRUST] - 0.5f` — so a centred stick read as -0.5, i.e.
+  a near-maximum *descend* command, and the target ran down to its 0 m clamp;
+- `setpoint.rate[AXIS_THRUST] = clamp(0.5f + delta, 0.f, 1.f)` — a hover
+  baseline of 0.5 is **75 % throttle**, and with `delta` clamped to -0.4 the
+  lowest output the controller could ever command was 55 % throttle.
+
+The aircraft therefore climbed continuously, at full authority, no matter what
+the estimator or the controller said. In the closed-loop scenario it reached
+460 m and was still accelerating when the run ended.
+
+**Resolution:** `altHoldLoop()` works in [-1, +1] — stick deadband around 0,
+climb-rate mapping over the full ±1 travel, and the controller output written
+directly with no baseline. `AltController`'s authority clamp becomes ±0.8, the
+equivalent span in the wider scale. Regression: the `hold` and `noise`
+scenarios now settle to zero steady-state error with the motor converging on
+exactly hover thrust.
+
+Note this is why the `0..1` claim in the CLAUDE.md landmine list was wrong; it
+has been corrected.
+
 ### A4 · `AltController` outer loop is P-only with no feedforward — **open** · low
 Acceptable for a first cut, but it means steady-state altitude error is rejected
 only by the inner loop's integrator, which is also carrying the hover-throttle
@@ -257,7 +283,7 @@ as the remaining gap since February.
   on disarm.
 - Vertical velocity estimator: hover → 0, steady climb → +v, sign conventions.
 
-### T2 · No regression harness for SITL — **in progress** · medium
+### T2 · No regression harness for SITL — **resolved** 2026-08-10 (for the vertical axis) · medium
 Every claim of "alt hold works" in `sitl-notebook.md` was a manual observation.
 
 `tools/sitl_scenario.py` now runs the real `espfc_sitl` binary closed-loop
@@ -265,10 +291,16 @@ against a vertical point-mass model over MAVLink UDP — no Gazebo, no graphics,
 so it runs in CI. Scenarios: `boot` (nothing arms unbidden), `estimator`,
 `arm`, `hold`, `noise`.
 
-Remaining: the rig models the **vertical axis only** — level attitude, no
-torques, four motor commands averaged into one collective thrust. It says
-nothing about attitude or rate control. A Gazebo-based scenario is still needed
-for that, and Gazebo is not available in the development container.
+All five scenarios pass as of 2026-08-10. `hold` settles to zero steady-state
+error with the motor converging on exactly hover thrust; `noise` holds through
+15 cm of baro noise at 0.007 m RMS.
+
+The rig found A8, M1 and M2 within its first hour of existence.
+
+Remaining: it models the **vertical axis only** — level attitude, no torques,
+four motor commands averaged into one collective thrust. It says nothing about
+attitude or rate control. A Gazebo-based scenario is still needed for that, and
+Gazebo is not available in the development container.
 
 ### T3 · CI does not build SITL — **open** · medium
 `.github/workflows/platformio.yml` builds embedded targets only. The CMake/SITL
