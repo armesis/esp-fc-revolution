@@ -51,7 +51,7 @@ target_include_directories(ArduinoFake PUBLIC
   "${ARDUINO_FAKE_DIR}/src/arduino"
 )
 
-file(GLOB_RECURSE ESPFC_SITL_SOURCES CONFIGURE_DEPENDS
+file(GLOB_RECURSE ESPFC_CORE_SOURCES CONFIGURE_DEPENDS
   "${CMAKE_CURRENT_SOURCE_DIR}/lib/Espfc/src/*.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/lib/EspWire/src/*.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/lib/EscDriver/src/*.cpp"
@@ -61,25 +61,22 @@ file(GLOB_RECURSE ESPFC_SITL_SOURCES CONFIGURE_DEPENDS
   "${CMAKE_CURRENT_SOURCE_DIR}/lib/printf/src/*.c"
 )
 
-list(APPEND ESPFC_SITL_SOURCES
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/sitl_fake_bootstrap.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/sitl_main.cpp"
-)
+# Firmware sources as a library, so the SITL executable and the host test
+# binaries compile them exactly once and identically.
+add_library(espfc_core STATIC ${ESPFC_CORE_SOURCES})
 
-add_executable(espfc_sitl ${ESPFC_SITL_SOURCES})
-
-target_compile_definitions(espfc_sitl PRIVATE
+target_compile_definitions(espfc_core PUBLIC
   UNIT_TEST
   ESPFC_SITL
   NO_GLOBAL_INSTANCES
   IRAM_ATTR=
 )
 
-target_compile_options(espfc_sitl PRIVATE
+target_compile_options(espfc_core PRIVATE
   -Wall
 )
 
-target_include_directories(espfc_sitl PRIVATE
+target_include_directories(espfc_core PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}/include"
   "${CMAKE_CURRENT_SOURCE_DIR}/src"
   "${CMAKE_CURRENT_SOURCE_DIR}/lib/Espfc/src"
@@ -92,10 +89,21 @@ target_include_directories(espfc_sitl PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/lib/Gps/src"
 )
 
-target_link_libraries(espfc_sitl PRIVATE
+target_link_libraries(espfc_core PUBLIC
   ArduinoFake
   m
 )
+
+add_executable(espfc_sitl
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/sitl_fake_bootstrap.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/sitl_main.cpp"
+)
+
+target_compile_options(espfc_sitl PRIVATE
+  -Wall
+)
+
+target_link_libraries(espfc_sitl PRIVATE espfc_core)
 
 if(ESPFC_BUILD_GZ_BRIDGE)
   find_package(PkgConfig REQUIRED)
@@ -114,4 +122,18 @@ if(ESPFC_BUILD_GZ_BRIDGE)
     PkgConfig::GZ_TRANSPORT13
     PkgConfig::GZ_MSGS10
   )
+endif()
+
+# ---------------------------------------------------------------------------
+# Host unit tests
+#
+# These are the tests for fork-specific work (estimators, controllers, MAVLink).
+# They build against espfc_core with the SITL target, and run under ctest.
+# The PlatformIO tests in test/ are upstream's and still run via `pio test -e native`.
+# ---------------------------------------------------------------------------
+option(ESPFC_BUILD_TESTS "Build host unit tests" ON)
+
+if(ESPFC_BUILD_TESTS)
+  enable_testing()
+  add_subdirectory(tests)
 endif()
