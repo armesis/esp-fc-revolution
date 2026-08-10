@@ -148,6 +148,27 @@ ESP32 hardware needs sensor injection *without* blanket arming bypass.
 **Action:** split into `sensorsExternal` (where sensor data comes from) and an
 explicit, narrower `armingBypass` that is compiled out on non-SITL targets.
 
+### S5 · The FC armed itself at boot in SITL — **resolved** 2026-08-10 · safety path
+Found by the `boot` SITL scenario. With **no arm request of any kind**, the
+aircraft entered `MODE_ARMED` for roughly 64 ms from power-on and commanded the
+motors to ~5.6 % (airmode idle).
+
+Cause: `Input::begin()` initialises every AUX channel to its 1500 neutral, and
+the `ESPFC_DEV_PRESET_MODES` block that `TargetSITL.h` enables binds `MODE_ARMED`
+to AUX1 in the range 1300-2100. So AUX1 reads "armed" before any RC frame
+arrives. In that window nothing else objects: `rxLoss` has not been detected
+yet, throttle is low, and `hilMode` suppresses the calibration and motor-protocol
+gates.
+
+Hardware today is protected by the calibration gate, which `hilMode` is what
+turns off — so this becomes a real hazard the moment HIL is enabled on hardware
+for genuine HITL (see **S3**).
+
+**Resolution:** `ARMING_DISABLED_BOOT_GRACE_TIME` (declared but previously
+unused) is now asserted until at least 5 RC frames have been received, unless a
+MAVLink arm command has explicitly been latched. Regression: the `boot` scenario
+asserts nothing arms and no motor is commanded above idle.
+
 ### S4 · Dead code from the pre-cascade alt hold — **open** · low
 `ALT_PTERM_SCALE` / `ALT_ITERM_SCALE` / `ALT_DTERM_SCALE` in `Control/Pid.h`,
 `outerPid[AXIS_THRUST]`, `config.pid[FC_PID_ALT]` and `baro.altHoldThrottle` are
@@ -193,10 +214,18 @@ as the remaining gap since February.
   on disarm.
 - Vertical velocity estimator: hover → 0, steady climb → +v, sign conventions.
 
-### T2 · No regression harness for SITL — **open** · medium
-Every claim of "alt hold works" in `sitl-notebook.md` is a manual observation.
-There is no scripted scenario that arms, climbs to 5 m, holds for 60 s, and
-asserts drift bounds. Without one, every controller change is a re-litigation.
+### T2 · No regression harness for SITL — **in progress** · medium
+Every claim of "alt hold works" in `sitl-notebook.md` was a manual observation.
+
+`tools/sitl_scenario.py` now runs the real `espfc_sitl` binary closed-loop
+against a vertical point-mass model over MAVLink UDP — no Gazebo, no graphics,
+so it runs in CI. Scenarios: `boot` (nothing arms unbidden), `estimator`,
+`arm`, `hold`, `noise`.
+
+Remaining: the rig models the **vertical axis only** — level attitude, no
+torques, four motor commands averaged into one collective thrust. It says
+nothing about attitude or rate control. A Gazebo-based scenario is still needed
+for that, and Gazebo is not available in the development container.
 
 ### T3 · CI does not build SITL — **open** · medium
 `.github/workflows/platformio.yml` builds embedded targets only. The CMake/SITL
