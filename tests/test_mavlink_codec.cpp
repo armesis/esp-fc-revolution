@@ -8,6 +8,7 @@
 #include <unity.h>
 
 #include <cstring>
+#include <vector>
 
 #include "HostTest.h"
 #include "Mavlink/MavlinkCodec.h"
@@ -210,6 +211,119 @@ void test_back_to_back_frames()
   TEST_ASSERT_EQUAL_UINT8(3, frame.sequence);
 }
 
+
+// --- MAVLink 2 payload truncation (issue M1) ------------------------------
+//
+// A v2 sender drops trailing zero bytes from the payload; the receiver must
+// zero-extend before decoding. This byte stream was produced by pymavlink's
+// reference v2 encoder and contains four messages, every one of them shorter
+// than its full field definition:
+//
+//   HIL_SENSOR    62 bytes (full 65) - id and the high bytes of fields_updated
+//   RC_CHANNELS   40 bytes (full 42) - rssi and the unused channels
+//   COMMAND_LONG  20 bytes (full 33) - params 2..7 are zero
+//   PARAM_SET     23 bytes (full 23)
+//
+// The decoders used to reject anything shorter than the full length, which
+// silently dropped messages from every standards-compliant sender — pymavlink,
+// PX4 and QGroundControl included. Only the hand-rolled Gazebo bridge, which
+// emits full-length payloads, ever got through.
+const uint8_t PYMAVLINK_V2_STREAM[] = {
+  0xFD, 0x3E, 0x00, 0x00, 0x00, 0xFF, 0x01, 0x6B, 0x00, 0x00, 0x15, 0xCD,
+  0x5B, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x3E, 0x00, 0x00,
+  0x00, 0xBF, 0x0A, 0xE8, 0x1C, 0x41, 0x0A, 0xD7, 0x23, 0x3C, 0x0A, 0xD7,
+  0xA3, 0x3C, 0x8F, 0xC2, 0xF5, 0x3C, 0xCD, 0xCC, 0xCC, 0x3E, 0x00, 0x00,
+  0x00, 0x00, 0xCD, 0xCC, 0x4C, 0x3E, 0x00, 0x50, 0x7D, 0x44, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x80, 0x09, 0x43, 0x00, 0x00, 0xA8, 0x41, 0xFF, 0x1F,
+  0x9E, 0xBD, 0xFD, 0x29, 0x00, 0x00, 0x01, 0xFF, 0x01, 0x41, 0x00, 0x00,
+  0x07, 0x00, 0x00, 0x00, 0xDC, 0x05, 0xD2, 0x05, 0xB0, 0x04, 0xE6, 0x05,
+  0x08, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x00, 0x05, 0x79, 0xEB, 0xFD, 0x20, 0x00, 0x00, 0x02,
+  0xFF, 0x01, 0x4C, 0x00, 0x00, 0x00, 0x00, 0x80, 0x3F, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x90, 0x01, 0x01,
+  0x01, 0xA2, 0xC3, 0xFD, 0x17, 0x00, 0x00, 0x03, 0xFF, 0x01, 0x17, 0x00,
+  0x00, 0x00, 0x00, 0x80, 0x3F, 0x01, 0x01, 0x46, 0x43, 0x5F, 0x41, 0x4C,
+  0x54, 0x5F, 0x45, 0x4E, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x09,
+  0xBD, 0x39,
+};
+
+void test_pymavlink_v2_stream_is_accepted()
+{
+  Parser parser;
+  std::vector<Frame> frames;
+  for(size_t i = 0; i < sizeof(PYMAVLINK_V2_STREAM); i++)
+  {
+    Frame f;
+    if(parser.parse(PYMAVLINK_V2_STREAM[i], f)) frames.push_back(f);
+  }
+  TEST_ASSERT_EQUAL_UINT32(4, frames.size());
+
+  HilSensorMessage hil;
+  TEST_ASSERT_TRUE(decodeHilSensor(frames[0], hil));
+  TEST_ASSERT_TRUE(frames[0].payload_len < 65);          // genuinely truncated
+  TEST_ASSERT_EQUAL_UINT64(123456789ull, hil.timeUsec);
+  TEST_ASSERT_FLOAT_WITHIN(1e-4f, 0.25f, hil.xacc);
+  TEST_ASSERT_FLOAT_WITHIN(1e-4f, -0.5f, hil.yacc);
+  TEST_ASSERT_FLOAT_WITHIN(1e-4f, 9.80665f, hil.zacc);
+  TEST_ASSERT_FLOAT_WITHIN(1e-3f, 1013.25f, hil.absPressure);
+  TEST_ASSERT_FLOAT_WITHIN(1e-3f, 137.5f, hil.pressureAlt);
+  TEST_ASSERT_FLOAT_WITHIN(1e-3f, 21.0f, hil.temperature);
+  TEST_ASSERT_EQUAL_UINT8(0, hil.id);                    // truncated away -> zero
+
+  RcChannelsMessage rc;
+  TEST_ASSERT_TRUE(decodeRcChannels(frames[1], rc));
+  TEST_ASSERT_TRUE(frames[1].payload_len < 42);
+  TEST_ASSERT_EQUAL_UINT16(1500, rc.channels[0]);
+  TEST_ASSERT_EQUAL_UINT16(1200, rc.channels[2]);
+  TEST_ASSERT_EQUAL_UINT16(1800, rc.channels[4]);
+  TEST_ASSERT_EQUAL_UINT8(5, rc.chanCount);
+  TEST_ASSERT_EQUAL_UINT8(0, rc.rssi);                   // truncated away -> zero
+
+  CommandLongMessage cmd;
+  TEST_ASSERT_TRUE(decodeCommandLong(frames[2], cmd));
+  TEST_ASSERT_TRUE(frames[2].payload_len < 33);
+  TEST_ASSERT_EQUAL_UINT16(MAV_CMD_COMPONENT_ARM_DISARM, cmd.command);
+  TEST_ASSERT_FLOAT_WITHIN(1e-4f, 1.0f, cmd.param1);
+  TEST_ASSERT_FLOAT_WITHIN(1e-4f, 0.0f, cmd.param7);
+
+  ParamSetMessage ps;
+  TEST_ASSERT_TRUE(decodeParamSet(frames[3], ps));
+  TEST_ASSERT_EQUAL_STRING("FC_ALT_EN", ps.paramId);
+  TEST_ASSERT_FLOAT_WITHIN(1e-4f, 1.0f, ps.paramValue);
+}
+
+void test_payload_tail_is_zeroed_between_frames()
+{
+  // A long frame followed by a short one must not leak the long frame's
+  // payload into the short frame's zero-extended tail.
+  uint8_t stream[512];
+  size_t n = 0;
+  uint8_t seq = 0;
+
+  AttitudeMessage att;
+  att.roll = 1.0f; att.pitch = 1.0f; att.yaw = 1.0f;
+  att.rollspeed = 1.0f; att.pitchspeed = 1.0f; att.yawspeed = 1.0f;
+  att.timeBootMs = 0xFFFFFFFFu;
+  n += encodeAttitude(att, 1, 1, seq, stream + n, sizeof(stream) - n);
+
+  for(size_t i = 0; i < sizeof(PYMAVLINK_V2_STREAM); i++) stream[n++] = PYMAVLINK_V2_STREAM[i];
+
+  Parser parser;
+  std::vector<Frame> frames;
+  for(size_t i = 0; i < n; i++)
+  {
+    Frame f;
+    if(parser.parse(stream[i], f)) frames.push_back(f);
+  }
+  TEST_ASSERT_EQUAL_UINT32(5, frames.size());
+
+  RcChannelsMessage rc;
+  TEST_ASSERT_TRUE(decodeRcChannels(frames[2], rc));
+  TEST_ASSERT_EQUAL_UINT8(0, rc.rssi);   // zero, not 0xFF from the attitude frame
+}
+
 void test_hil_sensor_decode()
 {
   // HIL_SENSOR is inbound only, so build the frame by hand the way a
@@ -275,6 +389,8 @@ int main()
   RUN_TEST(test_recovers_after_false_start_byte);
   RUN_TEST(test_back_to_back_frames);
   RUN_TEST(test_hil_sensor_decode);
+  RUN_TEST(test_pymavlink_v2_stream_is_accepted);
+  RUN_TEST(test_payload_tail_is_zeroed_between_frames);
   RUN_TEST(test_parser_survives_random_noise);
   return UNITY_END();
 }

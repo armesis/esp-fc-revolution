@@ -2,24 +2,45 @@
 
 #include <ArduinoFake.h>
 
+#include <cstdint>
+#include <ctime>
+
 using namespace fakeit;
 
 namespace {
+
+// Microseconds since the first call. POSIX clock_gettime rather than
+// <chrono>, because Arduino.h defines round() and abs() as macros and those
+// break the chrono headers.
+uint64_t hostMonotonicMicros()
+{
+  timespec ts{};
+  ::clock_gettime(CLOCK_MONOTONIC, &ts);
+  const uint64_t now = static_cast<uint64_t>(ts.tv_sec) * 1000000ull
+                     + static_cast<uint64_t>(ts.tv_nsec) / 1000ull;
+  static const uint64_t origin = now;
+  return now - origin;
+}
 
 // Configure minimal host-side Arduino behavior before other global constructors.
 struct SitlFakeBootstrap
 {
   SitlFakeBootstrap()
   {
+    // Real monotonic time, anchored at process start.
+    //
+    // These used to be call counters — micros() advanced 1000 us on *every
+    // call* and millis() 1 ms, so the firmware's notion of time ran at an
+    // arbitrary multiple of real time set by how often the code happened to
+    // ask. Every dt, loop rate, filter cutoff and telemetry interval in SITL
+    // was wrong by that factor, and nothing measured in simulation could
+    // transfer to hardware (issue M2).
     When(Method(ArduinoFake(), millis)).AlwaysDo([]() {
-      static unsigned long t = 0;
-      return t++;
+      return static_cast<unsigned long>(hostMonotonicMicros() / 1000ull);
     });
 
     When(Method(ArduinoFake(), micros)).AlwaysDo([]() {
-      static unsigned long t = 0;
-      t += 1000;
-      return t;
+      return static_cast<unsigned long>(hostMonotonicMicros());
     });
 
     When(Method(ArduinoFake(), delay)).AlwaysReturn();

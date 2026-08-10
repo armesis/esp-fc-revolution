@@ -116,6 +116,49 @@ Covered by `test_large_time_gap_does_not_explode`.
 
 ---
 
+## M — MAVLink & SITL infrastructure
+
+### M1 · Every truncated MAVLink 2 message was rejected — **resolved** 2026-08-10 · high
+MAVLink 2 senders drop trailing zero bytes from the payload; the receiver is
+required to zero-extend before decoding. Every decoder in `MavlinkCodec.cpp`
+instead rejected any payload shorter than the full field definition
+(`if(frame.payload_len < 64) return false;` and seven siblings).
+
+Consequence: the firmware silently ignored inbound messages from **every
+standards-compliant sender**. A `HIL_SENSOR` from pymavlink or PX4 arrives as 62
+bytes rather than 65 whenever `id` and the top bytes of `fields_updated` are
+zero, so it was dropped. Likewise `COMMAND_LONG` (20 bytes rather than 33 for a
+typical arm command) and `RC_CHANNELS` when `rssi` is 0. Only the hand-rolled
+Gazebo bridge, which emits full-length payloads, ever got through — which is why
+this survived so long.
+
+The frame parser was never at fault; it recovered all frames correctly.
+
+**Resolution:** `Parser::finish()` now zero-extends the payload to the full
+buffer, so the truncation rule is owned in one place, and the decoders read
+fixed offsets unconditionally. Regression tests replay a byte stream generated
+by pymavlink's reference v2 encoder (`test_pymavlink_v2_stream_is_accepted`) and
+check the zero-extension does not leak a previous frame's payload
+(`test_payload_tail_is_zeroed_between_frames`).
+
+### M2 · SITL time was a call counter, not a clock — **resolved** 2026-08-10 · high
+`src/sitl_fake_bootstrap.cpp` mocked `micros()` to advance 1000 µs **on every
+call** and `millis()` by 1 ms, so the firmware's notion of time advanced with
+how often the code happened to ask rather than with elapsed time.
+
+Consequence: in SITL every `dt`, loop rate, filter cutoff, PID derivative,
+telemetry interval and rate-limit gate was wrong by an arbitrary factor set by
+the call pattern. Nothing measured or tuned in simulation could transfer to
+hardware. Observed concretely: the altitude estimator settled to a climb rate of
+0.07 m/s while the aircraft was climbing at a true 1.0 m/s; with a real clock it
+converges to 1.00 m/s.
+
+**Resolution:** both now read a monotonic host clock via `clock_gettime`.
+(POSIX rather than `<chrono>` because `Arduino.h` defines `round()` and `abs()`
+as macros, which breaks the chrono headers.)
+
+---
+
 ## S — Structure & layering
 
 ### S1 · Control state lives in `BaroState` — **in progress** · high
