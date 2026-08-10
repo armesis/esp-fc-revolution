@@ -35,10 +35,11 @@ onto each other so the same concept is not described three ways in three files.
 |---|---|
 | **State estimator** | Anything that turns raw sensor data into the quantities the controllers need (attitude, altitude, velocity, position). |
 | **Fusion** | esp-fc's attitude estimator: `Control/Fusion.cpp`. Supports Madgwick, Mahony, complementary and LERP modes. Outputs a quaternion + Euler angles. |
-| **Complementary filter** | Cheap sensor fusion: high-pass one signal, low-pass another, add them. Used here for `vzEst` — trusts integrated accelerometer short-term, baro long-term. |
-| **`vzEst`** | Vertical velocity estimate in m/s, positive up. Computed in `BaroSensor::updateAltitude()`. Consumed by `AltController`'s inner loop. |
-| **`altitudeFiltered`** | Bias-corrected baro altitude through a 2 Hz PT1 filter. The altitude-hold reference signal. Distinct from `altitude`, which uses the user-configurable baro filter. |
-| **Altitude bias** | The baro reading averaged at startup, subtracted from later readings so "altitude" means *height above the arming point*, not above sea level. `altitudeBiasSamples` counts down to 0 as it converges — **nothing downstream should trust the estimate before it reaches 0**. |
+| **Complementary filter** | Cheap sensor fusion: high-pass one signal, low-pass another, add them. Used for altitude and climb rate — trusts integrated accelerometer short-term, baro long-term. |
+| **`AltitudeEstimator`** | `Control/AltitudeEstimator.{h,cpp}`. Two-state complementary filter run once per control tick: prediction integrates world-frame vertical acceleration, correction pulls both states toward a zero-order-held baro sample. Writes `state.altEst`. |
+| **`state.altEst`** | The altitude estimate: `z` (height in m above the startup reference, positive up), `vz` (climb rate in m/s, positive up), and `valid`. **Nothing may act on `z` or `vz` until `valid` is true.** |
+| **Ground reference** | The baro altitude averaged over the estimator's first 40 samples, subtracted thereafter, so `altEst.z` means *height above where it started* rather than above sea level. Owned by `AltitudeEstimator` so it works whether samples come from a driver or from MAVLink. |
+| **`altitudeFiltered`** | Legacy: bias-corrected baro altitude through a 2 Hz PT1 filter. Superseded by `altEst.z` for control. Still populated. |
 | **Specific force** | What an accelerometer actually measures: acceleration *minus* gravity in the sensor frame. At rest it reads +1 g along the up-axis (sign depends on axis convention). Getting this sign wrong is the single most common bug in this repo's history. |
 | **NED / ENU** | Coordinate frames. **NED** = North-East-Down (PX4, MAVLink standard). **ENU** = East-North-Up (ROS, Gazebo default). Mixing them silently inverts things. Any new position code must state which frame it uses. |
 | **Body frame vs world frame** | Body frame moves with the aircraft; world (or "earth", "inertial") frame does not. `VectorFloat::getRotated(quaternion)` maps body → world. |
@@ -57,6 +58,7 @@ onto each other so the same concept is not described three ways in three files.
 | **ArduinoFake** | Host-side stub of the Arduino API, so firmware code that calls `micros()`, `Serial`, etc. links natively. Fetched by CMake at configure time. |
 | **Target** | Compile-time board personality: pin map, serial port functions, feature mask, rate caps. `lib/Espfc/src/Target/Target*.h`. SITL is just another target (`TargetSITL.h`, selected by `-DESPFC_SITL`). |
 | **Launcher** | `sim/launch_all.sh`. Starts SITL, bridge and Gazebo in order, with per-run logs. `--mode qgc` (QGC owns RC) or `--mode autoarm` (bridge fakes RC and arms). |
+| **Scenario runner** | `tools/sitl_scenario.py`. Runs the real `espfc_sitl` binary closed-loop against a **vertical-axis-only** point-mass model over MAVLink UDP. No Gazebo, no graphics, so it runs in CI. Exercises estimation, altitude control, arming and transport — not attitude or rate control. |
 
 ---
 
@@ -64,14 +66,15 @@ onto each other so the same concept is not described three ways in three files.
 
 | Term | Meaning |
 |---|---|
-| **MAVLink** | The GCS/autopilot wire protocol. This fork implements a hand-written subset (v1 framing, `minimal`+`common` message set) in `lib/Espfc/src/Mavlink/`. |
+| **MAVLink** | The GCS/autopilot wire protocol. This fork implements a hand-written subset (v1 and v2 framing, `minimal`+`common` message set) in `lib/Espfc/src/Mavlink/`. |
+| **Payload truncation** | MAVLink 2 senders drop trailing zero bytes from a payload, so a message is routinely shorter than its field definition. Receivers must zero-extend before decoding. `Parser::finish()` does this; decoders must never re-add minimum-length checks (issue **M1**). |
 | **MSP** | *MultiWii Serial Protocol*. What Betaflight Configurator speaks. Used for config, tuning and blackbox. Upstream feature, preserved. |
 | **CRSF** | Crossfire — an RC link protocol (also carries telemetry). Upstream feature. |
 | **`HIL_SENSOR` (107)** | Inbound MAVLink message carrying simulated accel/gyro/mag/baro. The path by which Gazebo drives the FC. |
 | **`HIL_ACTUATOR_CONTROLS` (93)** | Outbound message carrying motor commands. |
 | **`RC_CHANNELS` (65) / `RC_CHANNELS_OVERRIDE`** | Inbound RC stick values in microseconds. |
 | **`MANUAL_CONTROL` (69)** | Inbound normalised stick values, what QGC's virtual joystick sends. |
-| **`NAMED_VALUE_FLOAT` (251)** | Outbound generic debug telemetry — a name and a float. How this fork streams setpoints, PID outputs, `vzEst`, etc. to the dashboard. |
+| **`NAMED_VALUE_FLOAT` (251)** | Outbound generic debug telemetry — a name and a float. How this fork streams setpoints, PID outputs, `ALT_EST`, `VZ_EST`, etc. to the dashboard and to `tools/sitl_scenario.py`. |
 | **`PARAM_SET` / `PARAM_VALUE`** | MAVLink parameter protocol. Currently backed by a hardcoded 19-entry table in `MavlinkManager.cpp` (see open issue **P1**). |
 | **`COMMAND_LONG` (76) / `COMMAND_INT` (75)** | Generic command messages. Used for arm/disarm (`MAV_CMD_COMPONENT_ARM_DISARM`), takeoff (`MAV_CMD_NAV_TAKEOFF`), stream rates. |
 | **QGC** | QGroundControl, the ground control station we test against. |

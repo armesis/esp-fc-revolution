@@ -93,7 +93,7 @@ real debugging time — see `docs/open-issues.md`.
 Things that have already bitten, in this repo specifically:
 
 - **Baro runs at ~20–50 Hz, the control loop at 1–4 kHz.** Any controller reading a baro-derived signal every tick reads a staircase. This caused the original alt-hold failure.
-- **Accelerometer sign conventions.** Specific force vs. acceleration, body vs. world, Gazebo vs. firmware. Currently unresolved (issue **A1**). Assume nothing; write a test.
+- **Accelerometer sign conventions.** `accel.adc` is specific force in m/s², body frame, reading **+ACCEL_G on Z when level and stationary**. Remove gravity with `(accel rotated to world).z - ACCEL_G`. Pinned by `tests/test_altitude_estimator.cpp` (issue **A1**, resolved). Do not "fix" this without reading that test.
 - **`hilMode` means three different things** (simulated sensors / MAVLink RC source / arming bypass). Check which one you actually want (issue **S3**).
 - **`setpoint.rate[AXIS_THRUST]` is not a rate, and it is not `0..1`.** It is throttle in **`[-1, +1]`** — centre stick `0`, idle `-1`, full `+1` (`Mixer::limitThrust` says so). `input.ch[AXIS_THRUST]` and `output.ch[AXIS_THRUST]` use the same scale. Assuming `0..1` is what made alt hold climb forever (issue **A8**).
 - **`MODE_ALTITUDE_HOLD` is declared but unused** — alt hold is gated by `baro.altHoldEnabled`, set only over MAVLink (issue **A3**).

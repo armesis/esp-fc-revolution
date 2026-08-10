@@ -3,7 +3,7 @@
 A map of the running system, so you do not have to re-derive it by grepping.
 For where we *want* to end up, see [`context.md`](context.md) §3.
 
-Last reviewed: 2026-08-10 (against commit `dc9d151`)
+Last reviewed: 2026-08-10 (against commit `0fc7743`)
 
 ---
 
@@ -28,7 +28,9 @@ lib/Espfc/src/        the firmware. everything below is relative to here
 
 src/                  entry points: main.cpp (Arduino), sitl_main.cpp + shims  [fork]
 sim/                  Gazebo model, world, bridge, launcher                    [fork]
-test/                 host unit tests (upstream only — no coverage of fork work)
+test/                 host unit tests, upstream's (run via `pio test -e native`)
+tests/                host unit tests for fork work, under ctest               [fork]
+tools/                sitl_scenario.py — headless closed-loop SITL scenarios   [fork]
 docs/                 you are here
 *.py (repo root)      SITL dashboard, joystick bridge, motor test UIs          [fork]
 ```
@@ -85,12 +87,12 @@ Key consequences:
               └─────────────────────┬────────────────────────────┘
                                     ▼
                       state.setpoint.rate[ROLL|PITCH|YAW]
-                      state.setpoint.rate[THRUST]  ← normalised throttle 0..1
+                      state.setpoint.rate[THRUST]  ← throttle in [-1,+1]
                                     │
                     ┌───────────────┘
                     ▼
        altHoldLoop()  ── if baro.altHoldEnabled ──▶ OVERWRITES setpoint.rate[THRUST]
-                    │        AltController: alt → vz → throttle delta
+                    │        AltController: altEst.z → vz setpoint → throttle
                     ▼
                 innerLoop()   rate sp vs gyro → innerPid[] → output.ch[]
                     ▼
@@ -118,16 +120,21 @@ This is open issue **A2** and the top item of the cleanup.
 |---|---|---|
 | Attitude (quaternion, Euler) | `Control/Fusion.cpp` | Upstream, mature, trusted |
 | Angular rate | `Sensor/GyroSensor.cpp` + filter chain | Upstream, mature |
-| Altitude (`altitude`, `altitudeFiltered`) | `Sensor/BaroSensor::updateAltitude()` | Bias-corrected at startup, two parallel filters |
-| Climb rate (`vzEst`) | *inside* `BaroSensor::updateAltitude()` | Complementary filter, α=0.02; sign convention currently suspect (issue **A1**) |
+| Height (`altEst.z`) | `Control/AltitudeEstimator` | Two-state complementary filter on the control tick; own ground reference |
+| Climb rate (`altEst.vz`) | `Control/AltitudeEstimator` | Same filter; verified closed-loop against truth in `tools/sitl_scenario.py` |
+| Altitude (`altitude`, `altitudeFiltered`) | `Sensor/BaroSensor::updateAltitude()` | Legacy baro-rate signals, no longer used for control |
 | Horizontal position | — | **does not exist** |
 | Horizontal velocity | — | **does not exist** |
 | GPS | `Sensor/GpsSensor.cpp` parses into `state.gps` | Parsed but **not fused into anything** |
 
-Note the layering violation: `vzEst` is a *control-grade state estimate* computed
-as a side effect of a *sensor driver's* altitude update, and stored in `BaroState`.
-It runs at baro rate, which is the correct rate for its baro term but far too slow
-for its accelerometer term.
+Estimation was extracted from `BaroSensor` in 2026-08 (issues **S2**, **A7**): it
+previously ran as a side effect of the baro driver's altitude update, which meant
+it never ran at all in SITL, where there is no baro device and altitude arrives
+over MAVLink. `AltitudeEstimator` now runs from `SensorManager::preLoop()` on
+every control tick and consumes `baro.sampleCount` to detect fresh samples,
+so the hardware and MAVLink paths behave identically.
+
+The alt-hold **gains** still live in `BaroState` (issue **S1**, open).
 
 ---
 
@@ -181,7 +188,8 @@ touch points are:
 | `Control/Controller.{h,cpp}` | `altHoldLoop()` + `_altController` member | low |
 | `Control/Actuator.cpp` | arming-flag suppression under `hilMode` | **medium** — safety path |
 | `Sensor/AccelSensor.cpp`, `GyroSensor.cpp` | `begin()`/`read()` bypass when `hilMode` | medium |
-| `Sensor/BaroSensor.cpp` | second IIR filter + `vzEst` estimator | **medium** — sign convention affects real hardware |
+| `Sensor/BaroSensor.cpp` | second IIR filter, `sampleCount` | low (estimator extracted) |
+| `Control/AltitudeEstimator.{h,cpp}` | new — height/climb-rate estimator | new file, no upstream conflict |
 | `Input.{h,cpp}` | `InputMavlink` device + failsafe suppression | **medium** — safety path |
 | `SerialManager.{h,cpp}` | MAVLink port routing | low |
 | `ModelState.h` | MAVLink state structs, alt-hold fields on `BaroState` | low (structurally ugly) |

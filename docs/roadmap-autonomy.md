@@ -22,8 +22,9 @@ problems four more times.
 | 0.2 | **T1** | ✅ done — `tests/` under ctest, 32 tests, controllable clock. |
 | 0.3 | **S1**, **S2** | 🟡 partial — `AltitudeEstimator` extracted (S2 done, A6 done). The alt-hold *gains* are still on `BaroState` (S1 open). |
 | 0.4 | **A2**, **A3** | ⬜ next — one altitude controller. Delete `updateTakeoffControl()`'s control law; wire `MODE_ALTITUDE_HOLD` properly. |
+| — | **M1**, **M2**, **A8** | ✅ unplanned, found by the scenario runner: MAVLink v2 truncation rejected, SITL clock was a call counter, alt hold used the wrong throttle scale. All three had to be fixed before any closed-loop result meant anything. |
 | 0.5 | **P1**, **P2** | ⬜ Single parameter descriptor table backing `ModelConfig` + MAVLink + CLI. Gains persist. |
-| 0.6 | **T2**, **T3** | 🟡 partial — `tools/sitl_scenario.py` runs the SITL binary closed-loop headlessly (T2). CI still does not build SITL or run either suite (T3). |
+| 0.6 | **T2**, **T3** | 🟡 partial — `tools/sitl_scenario.py` runs the SITL binary closed-loop headlessly, 5 scenarios green (T2 done). CI still does not build SITL or run either suite (T3). |
 | 0.7 | **R1–R3** | 🟡 partial — `tools/` exists; the root Python scripts have not moved yet. |
 
 **Exit criterion:** `cmake --build build && ctest` green in CI; one altitude
