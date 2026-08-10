@@ -270,18 +270,27 @@ non-reproducible: every SITL restart resets to compiled-in defaults.
 
 ## T — Testing & verification
 
-### T1 · Zero test coverage of fork work — **open** · high
-`test/` contains only upstream tests (`test_math`, `test_msp`, `test_esc`,
-`test_fc`, `test_input_crsf`). Nothing covers the MAVLink parser/codec, the
-altitude controller, or the vertical velocity estimator — despite a native
-toolchain being available and the MAVLink roadmap listing "Phase 5 — Verification"
-as the remaining gap since February.
+### T1 · Zero test coverage of fork work — **resolved** 2026-08-10 · high
+`test/` contained only upstream tests. Nothing covered the MAVLink
+parser/codec, the altitude controller, or the vertical velocity estimator —
+despite a native toolchain being available and the MAVLink roadmap listing
+"Phase 5 — Verification" as the remaining gap since February.
 
-**Minimum viable set:**
-- MAVLink frame parse/CRC round-trip (fuzz a bit — it parses network input).
-- `AltController`: step response, integrator anti-windup, output clamping, reset
-  on disarm.
-- Vertical velocity estimator: hover → 0, steady climb → +v, sign conventions.
+**Resolution:** `tests/` builds under ctest against `espfc_core`, with
+`tests/support/HostTest` providing Arduino stubs and an absolute controllable
+clock so time-dependent controllers are testable deterministically. 36 tests:
+
+| Suite | Tests | Covers |
+|---|---|---|
+| `test_altitude_estimator` | 15 | accel sign convention, reference convergence, climb/descent tracking, sub-baro-interval accel response, time-gap clamping, the MAVLink-fed path |
+| `test_mavlink_codec` | 12 | encode/parse round trips, CRC rejection, truncation, resync, v2 payload truncation against a pymavlink-generated fixture, 200k-byte noise run |
+| `test_alt_controller` | 9 | output clamping, anti-windup, reset, estimator-validity gating, velocity feedback |
+
+Run with `cmake --build build -j && ctest --test-dir build`.
+
+Still missing: the attitude and rate loops, the mixer, and `Actuator`'s arming
+logic have no fork-side tests. Upstream's `test/` suite covers some of this and
+still runs via `pio test -e native`.
 
 ### T2 · No regression harness for SITL — **resolved** 2026-08-10 (for the vertical axis) · medium
 Every claim of "alt hold works" in `sitl-notebook.md` was a manual observation.
