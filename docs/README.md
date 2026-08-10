@@ -9,6 +9,7 @@
 | [`glossary.md`](glossary.md) | Betaflight / PX4 / MAVLink vocabularies reconciled. Read before arguing about "outer loop". |
 | [`open-issues.md`](open-issues.md) | Technical debt register with stable issue IDs (`A1`, `S1`, `P1`…). |
 | [`roadmap-autonomy.md`](roadmap-autonomy.md) | Phases 0–5 toward autonomous flight, with exit criteria and open decisions. |
+| [`handover.md`](handover.md) | **Start here if you are picking this up fresh on a local machine.** What changed, what to verify first, where to resume, what is still unverified. |
 
 Repository-wide working rules for agents and contributors live in
 [`../CLAUDE.md`](../CLAUDE.md).

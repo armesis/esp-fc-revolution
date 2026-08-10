@@ -7,6 +7,7 @@
 3. [`docs/glossary.md`](docs/glossary.md) — three vocabularies (Betaflight / PX4 / MAVLink) reconciled.
 4. [`docs/open-issues.md`](docs/open-issues.md) — the debt register. Issue IDs (`A1`, `S1`, `P1`…) are referenced in commits.
 5. [`docs/roadmap-autonomy.md`](docs/roadmap-autonomy.md) — phases and exit criteria.
+6. [`docs/handover.md`](docs/handover.md) — session handover: what to verify first, where to resume.
 
 Do not re-derive the architecture by grepping. If a doc is wrong, fix the doc as
 part of your change.
@@ -30,7 +31,13 @@ cmake --build build -j
 # Embedded firmware
 pio run -e esp32
 
-# Unit tests (host)
+# Host unit tests for fork work (36 tests) — the primary suite
+ctest --test-dir build
+
+# Closed-loop SITL scenarios (needs pymavlink, not Gazebo)
+python3 tools/sitl_scenario.py
+
+# Upstream's unit tests
 pio test -e native
 
 # Full simulation stack (needs Gazebo)
