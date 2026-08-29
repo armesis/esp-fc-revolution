@@ -202,6 +202,11 @@ bool Actuator::canActivateMode(FlightMode mode)
       return _model.accelActive();
     case MODE_AIRMODE:
       return _model.state.mode.airmodeAllowed;
+    case MODE_ALTITUDE_HOLD:
+      // Refuse the mode without a converged height estimate. Engaging early
+      // would latch a target against an z that is still settling, and the
+      // controller would then fly to it (issue A3, rule 7).
+      return _model.state.baro.present && _model.state.altEst.valid;
     default:
       return true;
   }

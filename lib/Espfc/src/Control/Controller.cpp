@@ -147,6 +147,19 @@ void FAST_CODE_ATTR Controller::altHoldLoop()
 
   auto& baro = _model.state.baro;
 
+  // Two ways in, OR'd (issue A3): an AUX switch mapped to MODE_ALTITUDE_HOLD,
+  // or baro.altHoldEnabled, which MAVLink PARAM_SET (FC_ALT_EN) and guided
+  // takeoff both write. Neither overrides the other — a pilot's switch works
+  // with no GCS attached, and a guided takeoff works on an airframe that has
+  // no spare AUX channel.
+  //
+  // Either way in, the estimate must be trustworthy. altHoldEnabled comes
+  // straight from a MAVLink PARAM_SET and so bypasses Actuator's mode gating,
+  // which makes this the only check on that path. Without a converged estimate
+  // the mode degrades to manual throttle, which a pilot can fly (rule 7).
+  const bool altHoldRequested =
+      (_model.isModeActive(MODE_ALTITUDE_HOLD) || baro.altHoldEnabled) && _model.state.altEst.valid;
+
   // Reset on disarm.
   if(!_model.isModeActive(MODE_ARMED))
   {
@@ -159,7 +172,7 @@ void FAST_CODE_ATTR Controller::altHoldLoop()
   }
 
   // Reset when alt hold is disabled.
-  if(!baro.altHoldEnabled)
+  if(!altHoldRequested)
   {
     if(baro.altHoldInit)
     {
