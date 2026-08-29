@@ -151,6 +151,12 @@ class Sitl:
             1.0 if arm else 0.0, 0, 0, 0, 0, 0, 0,
         )
 
+    def takeoff(self, relative_altitude_m):
+        self.mav.mav.command_long_send(
+            1, 1, mavutil.mavlink.MAV_CMD_NAV_TAKEOFF, 0,
+            0, 0, 0, 0, 0, 0, float(relative_altitude_m),
+        )
+
     def set_param(self, name, value):
         self.mav.mav.param_set_send(
             1, 1, name.encode("ascii"), float(value),
@@ -176,10 +182,17 @@ class Sitl:
         return motors, armed, named
 
 
-def run(scenario, duration, script, baro_noise=0.0, csv_path=None, verbose=False):
-    """Play `script(t, vehicle)` -> (throttle_us, arm_aux_us, params) over `duration`."""
+def run(scenario, duration, script, baro_noise=0.0, csv_path=None, verbose=False,
+        events=None):
+    """Play `script(t, vehicle)` -> (throttle_us, arm_aux_us, params) over `duration`.
+
+    `events` is an optional list of `(t, fn)`; each `fn(sitl)` fires once, on the
+    first step at or after `t`. Commands that are not sticks or parameters —
+    MAV_CMD_NAV_TAKEOFF, for one — go here.
+    """
     vehicle = Vehicle(baro_noise=baro_noise)
     trace = []
+    pending = sorted(events or [], key=lambda e: e[0])
 
     with Sitl(verbose=verbose) as sitl:
         dt = 1.0 / SENSOR_HZ
@@ -201,6 +214,9 @@ def run(scenario, duration, script, baro_noise=0.0, csv_path=None, verbose=False
                 if key not in sent_params:
                     sitl.set_param(key, value)
                     sent_params.add(key)
+
+            while pending and t >= pending[0][0]:
+                pending.pop(0)[1](sitl)
 
             vehicle.thrust = THRUST_MAX_N * motor_mean if armed else 0.0
             vehicle.step(dt)
@@ -418,6 +434,105 @@ def scenario_noise(csv_path=None, verbose=False):
     return problems
 
 
+def _takeoff_trace(name, alt_hold_preset, csv_path=None, verbose=False):
+    """Arm on the switch, then MAV_CMD_NAV_TAKEOFF to 4 m and leave it alone.
+
+    `alt_hold_preset` sets FC_ALT_EN *before* the takeoff command. With the two
+    controllers of issue A2 in the tree that combination was the failure case:
+    the takeoff controller's throttle re-entered altHoldLoop() as a climb-rate
+    command, so the target walked upward without bound. Both variants must now
+    behave identically.
+    """
+
+    def script(t, vehicle):
+        if t < 4.0:
+            return S_RC_MID_LOW_THROTTLE, 1000, {}
+        params = {"FC_ALT_EN": 1.0} if alt_hold_preset else {}
+        if t < TAKEOFF_AT_S:
+            # Armed, throttle idle, on the ground — where a GCS takeoff starts
+            # from. Leaving the stick centred here would lift off on open-loop
+            # mid throttle and make "4 m above the takeoff point" ambiguous.
+            return S_RC_MID_LOW_THROTTLE, RC_ARM_AUX, params
+        # From the command onward the sticks stay centred: guidance is the FC's
+        # job, and centre throttle is what the FC synthesizes for itself anyway.
+        return RC_MID, RC_ARM_AUX, params
+
+    return run(name, 34.0, script, csv_path=csv_path, verbose=verbose,
+               events=[(TAKEOFF_AT_S, lambda sitl: sitl.takeoff(TAKEOFF_TARGET_M))])
+
+
+def _check_takeoff(trace):
+    problems = []
+    climb = window(trace, TAKEOFF_AT_S, 20.0)
+    hold = window(trace, 24.0, 34.0)
+
+    # MAV_CMD_NAV_TAKEOFF's altitude is relative to the takeoff point, so measure
+    # from where the aircraft actually was when the command landed.
+    at_command = window(trace, TAKEOFF_AT_S - 0.2, TAKEOFF_AT_S)
+    base = at_command[-1]["z"] if at_command else 0.0
+    target = base + TAKEOFF_TARGET_M
+    if base > 0.5:
+        problems.append(f"was already {base:.2f} m up when takeoff was commanded — "
+                        f"the scenario is not testing what it claims to")
+    if not climb or not hold:
+        return ["scenario produced no usable window"]
+
+    peak = max(r["z"] for r in climb)
+    print(f"  peak height during climb: {peak:.2f} m (target {target:.2f} m)")
+    if peak < target * 0.5:
+        problems.append(f"did not climb to the commanded {target:.2f} m "
+                        f"(reached only {peak:.2f} m)")
+
+    heights = [r["z"] for r in hold]
+    mean = sum(heights) / len(heights)
+    drift = heights[-1] - heights[0]
+    rms = math.sqrt(sum((h - mean) ** 2 for h in heights) / len(heights))
+    err = mean - target
+    print(f"  hold: mean {mean:.2f} m (target {target:.2f} m, "
+          f"error {err:+.2f} m), drift {drift:+.2f} m, RMS {rms:.3f} m")
+
+    # The A2 assertion. Two controllers fighting produced an unbounded climb, so
+    # a bounded, on-target hold is exactly what distinguishes fixed from broken.
+    if abs(err) > 0.75:
+        problems.append(f"settled {err:+.2f} m from the commanded altitude")
+    if abs(drift) > 0.75:
+        problems.append(f"drifted {drift:+.2f} m over the 10 s hold — "
+                        f"the target is still moving")
+    if rms > 0.75:
+        problems.append(f"hold RMS error {rms:.3f} m is too loose")
+
+    ceiling = max(r["z"] for r in trace)
+    if ceiling > target * 2.5:
+        problems.append(f"overshot to {ceiling:.2f} m against a "
+                        f"{target:.2f} m target")
+
+    # The FC's own target must agree with what was commanded; if it does not,
+    # something is still writing the setpoint behind the controller's back.
+    targets = [r["alt_target"] for r in hold if not math.isnan(r["alt_target"])]
+    if targets:
+        spread = max(targets) - min(targets)
+        print(f"  FC target during hold: {targets[-1]:.2f} m, spread {spread:.3f} m")
+        if spread > 0.10:
+            problems.append(f"FC altitude target moved {spread:.3f} m while holding")
+    else:
+        problems.append("no ALT_TARGET telemetry during hold")
+
+    return problems
+
+
+def scenario_takeoff(csv_path=None, verbose=False):
+    """Guided takeoff: MAV_CMD_NAV_TAKEOFF climbs to target and holds there."""
+    return _check_takeoff(_takeoff_trace("takeoff", False, csv_path, verbose))
+
+
+def scenario_takeoff_althold(csv_path=None, verbose=False):
+    """Guided takeoff with alt hold already enabled — the exact A2 trigger."""
+    return _check_takeoff(_takeoff_trace("takeoff_althold", True, csv_path, verbose))
+
+
+TAKEOFF_TARGET_M = 4.0
+TAKEOFF_AT_S = 8.0
+
 S_RC_MID_LOW_THROTTLE = 1000  # throttle stick down, as at power-on
 
 
@@ -427,6 +542,8 @@ SCENARIOS = {
     "arm": scenario_arm,
     "hold": scenario_hold,
     "noise": scenario_noise,
+    "takeoff": scenario_takeoff,
+    "takeoff_althold": scenario_takeoff_althold,
 }
 
 
