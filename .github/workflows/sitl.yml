@@ -1,0 +1,84 @@
+# Fork-side CI: the host unit tests and the closed-loop SITL scenarios.
+#
+# Kept separate from platformio.yml, which is upstream's and builds firmware for
+# seven targets. This workflow covers the autonomy work added in this fork, none
+# of which the PlatformIO jobs touch.
+name: sitl
+
+on:
+  push:
+    branches: [ '*' ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ '*' ]
+
+jobs:
+  unit:
+    name: host unit tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      # ArduinoFake and Unity are fetched from GitHub on first configure.
+      - name: Cache fetched dependencies
+        uses: actions/cache@v4
+        with:
+          path: build/_deps
+          key: ${{ runner.os }}-cmake-deps-${{ hashFiles('CMakeLists.txt', 'tests/CMakeLists.txt') }}
+          restore-keys: ${{ runner.os }}-cmake-deps-
+
+      # Gazebo is not installed here, so the bridge is skipped. The SITL binary
+      # and the tests do not need it.
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DESPFC_BUILD_GZ_BRIDGE=OFF
+
+      - name: Build
+        run: cmake --build build -j
+
+      - name: Unit tests
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Upload SITL binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: espfc_sitl
+          path: build/espfc_sitl
+          retention-days: 7
+
+  scenarios:
+    name: closed-loop SITL scenarios
+    needs: unit
+    runs-on: ubuntu-24.04
+    # The scenarios run in real time — a 34 s scenario takes 34 s — so the whole
+    # suite is a few minutes. They also assert on control-loop behaviour, which
+    # means a badly overloaded runner could in principle disturb them; if that
+    # ever shows up as intermittent failures, the fix is to loosen the specific
+    # tolerance that trips, not to stop running them. They have caught four real
+    # bugs so far.
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache fetched dependencies
+        uses: actions/cache@v4
+        with:
+          path: build/_deps
+          key: ${{ runner.os }}-cmake-deps-${{ hashFiles('CMakeLists.txt', 'tests/CMakeLists.txt') }}
+          restore-keys: ${{ runner.os }}-cmake-deps-
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install pymavlink
+        run: pip install pymavlink
+
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DESPFC_BUILD_GZ_BRIDGE=OFF
+
+      - name: Build
+        run: cmake --build build -j
+
+      - name: Run scenarios
+        run: python3 tools/sitl_scenario.py
