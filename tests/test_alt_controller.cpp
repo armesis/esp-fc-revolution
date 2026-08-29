@@ -56,7 +56,7 @@ void test_output_starts_at_zero()
   TEST_ASSERT_EQUAL_FLOAT(0.f, ctrl.getThrottleDelta());
 }
 
-void test_dt_matches_loop_rate()
+void test_dt_seeds_from_loop_rate()
 {
   Model model;
   prepare(model);
@@ -185,13 +185,96 @@ void test_outer_loop_waits_for_estimator_validity()
   TEST_ASSERT_FLOAT_WITHIN(1e-4f, 0.f, ctrl.getThrottleDelta());
 }
 
+void test_no_derivative_kick_on_setpoint_step()
+{
+  // Issue A10. The outer loop steps the velocity setpoint at 10 Hz. Taking the
+  // derivative of the *error* differentiates that step across one loop tick,
+  // multiplying it by the loop rate — at 1 kHz with altKdVz = 0.1 even a
+  // 0.01 m/s step saturates the 0.8 authority clamp on its own.
+  //
+  // Derivative on measurement means a setpoint step contributes nothing to the
+  // D term. Here the aircraft is exactly at its commanded climb rate, so P is
+  // zero and I has had no time to build: any output is derivative kick.
+  Model model;
+  prepare(model);
+
+  AltController ctrl(model);
+  ctrl.init();
+
+  // Settle with a steady climb, well inside the clamp, so the outer loop has
+  // run at least once and the D-term history matches the measurement.
+  model.state.altEst.z = 0.f;
+  model.state.altEst.vz = 0.f;
+  run(ctrl, 0.f, 200);
+
+  // Now jump the target 10 m. The next outer-loop tick steps vzSp to its 2 m/s
+  // clamp. Put the aircraft at exactly that climb rate so the velocity error is
+  // zero: with D on measurement the output must stay small.
+  model.state.altEst.vz = 2.0f;
+  run(ctrl, 10.0f, 200);
+
+  TEST_ASSERT_TRUE_MESSAGE(fabsf(ctrl.getThrottleDelta()) < 0.5f,
+    "a setpoint step saturated the output with zero velocity error");
+}
+
+void test_derivative_opposes_acceleration()
+{
+  // The D term must still do its job: an accelerating climb should pull the
+  // throttle back relative to the same climb at a steady rate.
+  Model model;
+  prepare(model);
+
+  AltController ctrl(model);
+  ctrl.init();
+  run(ctrl, 5.0f, 200);
+  model.state.altEst.vz = 1.0f;
+  run(ctrl, 5.0f, 50);
+  const float steady = ctrl.getThrottleDelta();
+
+  // Same instant, but the climb rate is rising fast.
+  HostTest::advanceMicros(LOOP_US);
+  model.state.altEst.vz = 1.2f;
+  ctrl.update(5.0f);
+  const float accelerating = ctrl.getThrottleDelta();
+
+  TEST_ASSERT_TRUE_MESSAGE(accelerating < steady,
+    "D term did not oppose an increase in climb rate");
+}
+
+void test_dt_follows_measured_interval()
+{
+  // Issue A5. _dt used to be captured once from the nominal loop rate. The
+  // estimator advances vz over the interval that actually elapsed, so a
+  // controller dividing that by a period the loop does not really keep is
+  // forming a ratio of two different clocks — and the D term is that ratio.
+  // In SITL the mismatch was large enough to drive the output between both
+  // authority clamps every tick.
+  Model model;
+  prepare(model);
+  model.state.loopTimer.rate = LOOP_RATE; // the loop claims 1 kHz...
+
+  AltController ctrl(model);
+  ctrl.init();
+
+  // ...but it actually ticks every 4 ms.
+  constexpr uint32_t ACTUAL_US = 4000;
+  for(int i = 0; i < 10; i++)
+  {
+    HostTest::advanceMicros(ACTUAL_US);
+    ctrl.update(0.f);
+  }
+
+  TEST_ASSERT_FLOAT_WITHIN(1e-5f, ACTUAL_US * 1e-6f, ctrl.getDt());
+}
+
 int main()
 {
   HostTest::begin();
 
   UNITY_BEGIN();
   RUN_TEST(test_output_starts_at_zero);
-  RUN_TEST(test_dt_matches_loop_rate);
+  RUN_TEST(test_dt_seeds_from_loop_rate);
+  RUN_TEST(test_dt_follows_measured_interval);
   RUN_TEST(test_below_target_commands_more_throttle);
   RUN_TEST(test_above_target_commands_less_throttle);
   RUN_TEST(test_output_is_clamped);
@@ -199,5 +282,7 @@ int main()
   RUN_TEST(test_inner_loop_responds_to_velocity_estimate);
   RUN_TEST(test_init_clears_state);
   RUN_TEST(test_outer_loop_waits_for_estimator_validity);
+  RUN_TEST(test_no_derivative_kick_on_setpoint_step);
+  RUN_TEST(test_derivative_opposes_acceleration);
   return UNITY_END();
 }
