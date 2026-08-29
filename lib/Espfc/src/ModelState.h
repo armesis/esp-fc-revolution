@@ -226,17 +226,17 @@ struct MavlinkRcState
   uint16_t channels[18]{};
 };
 
+// Guided takeoff is a *setpoint source*, not a controller: it points the one
+// altitude controller at a target and watches for arrival. Everything that
+// belonged to the old PI+D control law is gone (issue A2).
 struct MavlinkTakeoffState
 {
   bool active = false;
-  float baseAltitude = 0.f;
-  float targetAltitude = 0.f;
-  float targetRelative = 0.f;
-  float lastError = 0.f;
-  float integralError = 0.f;
+  bool reached = false;        // target reached and settled
+  float targetAltitude = 0.f;  // estimator frame, same as baro.altHoldTarget
+  float targetRelative = 0.f;  // as commanded, above the takeoff point
   uint32_t startUs = 0;
-  uint32_t lastControlUs = 0;
-  uint16_t throttleUs = 1000;
+  uint32_t insideToleranceUs = 0; // when the error first fell inside tolerance, 0 if outside
 };
 
 struct MavlinkState

@@ -53,9 +53,11 @@ private:
 
   uint8_t handleTakeoffCommand(float targetRelativeAltitudeM, int32_t& resultParam2);
 
-  void updateTakeoffControl();
+  void updateTakeoff();
 
-  void stopTakeoffControl();
+  // abortAltHold: also drop altitude hold. False when a pilot takes the sticks —
+  // they should keep height hold, they are only taking over guidance.
+  void stopTakeoff(bool abortAltHold = true);
 
   bool buildParamValueByIndex(uint16_t index, ParamValueMessage& out) const;
 
@@ -79,16 +81,12 @@ private:
   static constexpr uint32_t PID_TELEMETRY_INTERVAL_US = 20000; // 50 Hz
   static constexpr uint32_t RC_TIMEOUT_US = 300000;
   static constexpr uint32_t HIL_TIMEOUT_US = 300000;
-  static constexpr uint32_t TAKEOFF_CONTROL_INTERVAL_US = 20000;
   static constexpr float TAKEOFF_DEFAULT_ALTITUDE_M = 1.5f;
   static constexpr float TAKEOFF_MIN_ALTITUDE_M = 0.5f;
   static constexpr float TAKEOFF_MAX_ALTITUDE_M = 20.0f;
   static constexpr float TAKEOFF_ALT_TOLERANCE_M = 0.15f;
-  static constexpr float TAKEOFF_P_GAIN_US_PER_M = 220.f;
-  static constexpr float TAKEOFF_I_GAIN_US_PER_M_S = 95.f;
-  static constexpr float TAKEOFF_I_MAX_US = 260.f;
-  static constexpr float TAKEOFF_D_GAIN_US_PER_MS = 60.f;
-  static constexpr float TAKEOFF_HOVER_THRUST_US = 1580.f;
+  // How long the error must stay inside tolerance before takeoff is "reached".
+  static constexpr uint32_t TAKEOFF_SETTLE_US = 1000000;
 };
 
 }

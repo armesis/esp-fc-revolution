@@ -1,4 +1,5 @@
 #include "Mavlink/MavlinkManager.h"
+#include "Input.h" // PWM_RANGE_MID
 
 #include <algorithm>
 #include <cmath>
@@ -63,15 +64,7 @@ void MavlinkManager::begin()
   _model.state.mavlink.rc.fresh = false;
   _model.state.mavlink.hilSensor.valid = false;
   _model.state.mavlink.hilSensor.fresh = false;
-  _model.state.mavlink.takeoff.active = false;
-  _model.state.mavlink.takeoff.baseAltitude = 0.f;
-  _model.state.mavlink.takeoff.targetAltitude = 0.f;
-  _model.state.mavlink.takeoff.targetRelative = 0.f;
-  _model.state.mavlink.takeoff.lastError = 0.f;
-  _model.state.mavlink.takeoff.integralError = 0.f;
-  _model.state.mavlink.takeoff.startUs = 0;
-  _model.state.mavlink.takeoff.lastControlUs = 0;
-  _model.state.mavlink.takeoff.throttleUs = 1000;
+  _model.state.mavlink.takeoff = MavlinkTakeoffState{};
 
   for(auto& ch: _channels)
   {
@@ -114,7 +107,7 @@ int MavlinkManager::process(size_t portIndex, Device::SerialDevice& stream)
     _model.state.mavlink.rc.fresh = false;
   }
 
-  updateTakeoffControl();
+  updateTakeoff();
   publish(portIndex, stream);
   return 1;
 }
@@ -366,7 +359,10 @@ void MavlinkManager::handleManualControl(const ManualControlMessage& msg)
   if(_model.state.mavlink.takeoff.active &&
     (absX > 120 || absY > 120 || absR > 120 || msg.z > 700))
   {
-    stopTakeoffControl();
+    // The pilot is taking guidance, not height hold: leave altHoldEnabled alone
+    // so a nudge on roll during a guided climb does not also drop the aircraft
+    // onto manual throttle.
+    stopTakeoff(false);
   }
 }
 
@@ -413,114 +409,116 @@ uint8_t MavlinkManager::handleTakeoffCommand(float targetRelativeAltitudeM, int3
     return MAV_RESULT_DENIED;
   }
 
+  // Nothing may command altitude before the estimator has a reference — acting
+  // on an unconverged z is how the aircraft ends up chasing a number that is
+  // still moving. The GCS can retry; convergence takes ~40 baro samples.
+  if(!_model.state.altEst.valid) return MAV_RESULT_TEMPORARILY_REJECTED;
+
   _model.state.mavlink.commandArmSwitch = true;
+
+  // Takeoff is a setpoint source, not a controller (issue A2). Point the one
+  // altitude controller at the target and let it fly.
+  //
+  // The target lives in the estimator frame, because that is what AltController
+  // compares against. MAV_CMD_NAV_TAKEOFF's param7 is height above the takeoff
+  // point, and altEst.z is height above the reference captured on the ground,
+  // so the two agree without a conversion.
+  auto& baro = _model.state.baro;
+  baro.altHoldTarget = _model.state.altEst.z + targetRelativeAltitudeM;
+  baro.altHoldEnabled = true;
+  baro.altHoldInit = true; // target is already set; altHoldLoop must not re-latch it to current z
 
   auto& takeoff = _model.state.mavlink.takeoff;
   takeoff.active = true;
-  takeoff.baseAltitude = _model.state.baro.altitude;
+  takeoff.reached = false;
   takeoff.targetRelative = targetRelativeAltitudeM;
-  takeoff.targetAltitude = takeoff.baseAltitude + targetRelativeAltitudeM;
-  takeoff.lastError = takeoff.targetAltitude - _model.state.baro.altitude;
-  takeoff.integralError = 0.f;
+  takeoff.targetAltitude = baro.altHoldTarget;
   takeoff.startUs = micros();
-  takeoff.lastControlUs = 0;
-  takeoff.throttleUs = static_cast<uint16_t>(
-    std::clamp(
-      lrintf(std::max<float>(TAKEOFF_HOVER_THRUST_US, static_cast<float>(_model.config.output.minThrottle + 200))),
-      1000l,
-      2000l));
+  takeoff.insideToleranceUs = 0;
 
   return MAV_RESULT_ACCEPTED;
 }
 
-void MavlinkManager::stopTakeoffControl()
+void MavlinkManager::stopTakeoff(bool abortAltHold)
 {
   auto& takeoff = _model.state.mavlink.takeoff;
   takeoff.active = false;
-  takeoff.lastControlUs = 0;
-  takeoff.lastError = 0.f;
-  takeoff.integralError = 0.f;
+  takeoff.reached = false;
+  takeoff.insideToleranceUs = 0;
+
+  if(abortAltHold)
+  {
+    // Fall back to manual throttle: with alt hold off, setpoint.rate[AXIS_THRUST]
+    // comes straight from the stick, which is a mode a pilot can fly (rule 7).
+    // Controller::altHoldLoop() resets the controller on the same transition.
+    _model.state.baro.altHoldEnabled = false;
+  }
 }
 
-void MavlinkManager::updateTakeoffControl()
+void MavlinkManager::updateTakeoff()
 {
   auto& takeoff = _model.state.mavlink.takeoff;
   if(!takeoff.active) return;
-  if(!_model.state.mavlink.hilMode)
-  {
-    stopTakeoffControl();
-    return;
-  }
-  if(!_model.state.mavlink.commandArmSwitch)
-  {
-    stopTakeoffControl();
-    return;
-  }
-  if(!_model.state.mavlink.hilSensor.valid)
-  {
-    return;
-  }
+
+  // Liveness. Each of these leaves the aircraft on manual throttle, which is
+  // flyable; none of them is a reason to keep commanding a climb.
+  if(!_model.state.mavlink.hilMode)   { stopTakeoff(); return; }
+  if(!_model.state.mavlink.commandArmSwitch) { stopTakeoff(); return; }
+  if(!_model.state.mavlink.hilSensor.valid)  { stopTakeoff(); return; }
+  if(!_model.state.altEst.valid)             { stopTakeoff(); return; }
 
   const uint32_t now = micros();
-  if(takeoff.lastControlUs != 0 && (now - takeoff.lastControlUs) < TAKEOFF_CONTROL_INTERVAL_US)
-  {
-    return;
-  }
 
-  const float dt = takeoff.lastControlUs == 0 ?
-    (TAKEOFF_CONTROL_INTERVAL_US * 0.000001f) :
-    std::max((now - takeoff.lastControlUs) * 0.000001f, 0.001f);
-  const float currentAltitude = _model.state.baro.altitude;
-  const float error = takeoff.targetAltitude - currentAltitude;
-  const float errorRate = (error - takeoff.lastError) / dt;
-
-  const float minThrottleUs = std::max<float>(_model.config.output.minThrottle + 120, 1200.f);
-  const float maxThrottleUs = std::min<float>(_model.config.output.maxThrottle - 120, 1850.f);
-  const float hoverThrottleUs = std::max<float>(TAKEOFF_HOVER_THRUST_US, minThrottleUs + 120.f);
-
-  // PI+D hold around target altitude. Integral term trims hover-throttle mismatch.
-  const float pGain = std::fabs(error) < TAKEOFF_ALT_TOLERANCE_M ?
-    (TAKEOFF_P_GAIN_US_PER_M * 0.45f) :
-    TAKEOFF_P_GAIN_US_PER_M;
-
-  const float proposedIntegral = takeoff.integralError + (error * dt);
-  const float boundedIntegral = std::clamp(proposedIntegral, -8.f, 8.f);
-  const float boundedITerm = std::clamp(
-    TAKEOFF_I_GAIN_US_PER_M_S * boundedIntegral,
-    -TAKEOFF_I_MAX_US,
-    TAKEOFF_I_MAX_US);
-
-  const float throttleUnclamped =
-    hoverThrottleUs +
-    (pGain * error) +
-    (TAKEOFF_D_GAIN_US_PER_MS * errorRate) +
-    boundedITerm;
-
-  float throttleUs = std::clamp(throttleUnclamped, minThrottleUs, maxThrottleUs);
-
-  // Anti-windup: do not integrate further into saturation.
-  const bool saturatedHigh = throttleUnclamped > maxThrottleUs;
-  const bool saturatedLow = throttleUnclamped < minThrottleUs;
-  if((saturatedHigh && error <= 0.f) || (saturatedLow && error >= 0.f) || (!saturatedHigh && !saturatedLow))
-  {
-    takeoff.integralError = boundedIntegral;
-  }
-
-  takeoff.throttleUs = static_cast<uint16_t>(lrintf(throttleUs));
-  takeoff.lastError = error;
-  takeoff.lastControlUs = now;
-
+  // Synthetic RC. In SITL there is no other receiver, so the FC needs an arming
+  // switch and centred attitude sticks from somewhere.
+  //
+  // Throttle is centre, deliberately: the altitude controller owns thrust
+  // outright, and a non-centre throttle would re-enter altHoldLoop() as a
+  // climb-rate command and walk the target away underneath us. That coupling
+  // was issue A2. Nothing in this function may express a thrust.
   auto& rc = _model.state.mavlink.rc;
   rc.valid = true;
   rc.fresh = true;
   rc.lastUpdate = now;
   rc.frameCount++;
   rc.channelCount = std::max<uint8_t>(rc.channelCount, 5);
-  rc.channels[AXIS_ROLL] = 1500;
-  rc.channels[AXIS_PITCH] = 1500;
-  rc.channels[AXIS_THRUST] = takeoff.throttleUs;
-  rc.channels[AXIS_YAW] = 1500;
+  rc.channels[AXIS_ROLL] = PWM_RANGE_MID;
+  rc.channels[AXIS_PITCH] = PWM_RANGE_MID;
+  rc.channels[AXIS_THRUST] = PWM_RANGE_MID;
+  rc.channels[AXIS_YAW] = PWM_RANGE_MID;
   rc.channels[AXIS_AUX_1] = 1800; // arm + angle + airmode in SITL default mapping
+
+  // Keep the target pinned. altHoldLoop() re-latches the target to the current
+  // height on the rising edge of alt hold, and that edge lands *after* this
+  // command when arming is still settling — so restore both here rather than
+  // racing it.
+  _model.state.baro.altHoldTarget = takeoff.targetAltitude;
+  _model.state.baro.altHoldInit = true;
+
+  // Arrival: the error must stay inside tolerance for TAKEOFF_SETTLE_US, so a
+  // fast pass through the target on the way up does not count as arriving.
+  if(takeoff.reached) return;
+
+  const float error = takeoff.targetAltitude - _model.state.altEst.z;
+  if(fabsf(error) > TAKEOFF_ALT_TOLERANCE_M)
+  {
+    takeoff.insideToleranceUs = 0;
+    return;
+  }
+
+  if(takeoff.insideToleranceUs == 0)
+  {
+    takeoff.insideToleranceUs = now;
+    return;
+  }
+
+  if((now - takeoff.insideToleranceUs) >= TAKEOFF_SETTLE_US)
+  {
+    // Reached. The target stays where it is, which is altitude hold already —
+    // there is no mode to switch to, and no second controller to hand over to.
+    // takeoff.active stays true so pilot override keeps being detected.
+    takeoff.reached = true;
+  }
 }
 
 void MavlinkManager::handleCommandLong(size_t portIndex, const Frame& frame, const CommandLongMessage& msg)
@@ -622,7 +620,7 @@ void MavlinkManager::handleCommandLong(size_t portIndex, const Frame& frame, con
     }
 
     _model.state.mavlink.commandArmSwitch = false;
-    stopTakeoffControl();
+    stopTakeoff();
     if(_model.isModeActive(MODE_ARMED))
     {
       _model.disarm(DISARM_REASON_SWITCH);
