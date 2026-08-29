@@ -436,3 +436,103 @@ broken infrastructure sat underneath.
 
 Status: 5/5 SITL scenarios and 34 host unit tests green. Alt hold genuinely
 works on the vertical axis for the first time.
+
+---
+
+### 2026-08-29 — Collapsing the two altitude controllers (A2), and what fell out of it
+
+**Goal.** Phase 0, step 0.4: delete the second altitude controller so one control
+law owns the vertical axis, and make `MODE_ALTITUDE_HOLD` reachable from an AUX
+switch.
+
+**The A2 fix itself was straightforward.** `MavlinkManager::updateTakeoffControl()`
+had its own PI+D writing throttle in microseconds into synthetic RC channels,
+which re-entered at the top of the pipeline; `altHoldLoop()` then read that as a
+*climb-rate command* and walked its target upward, while `AltController`
+overwrote the throttle the takeoff controller had just computed. Deleting the
+control law and having `MAV_CMD_NAV_TAKEOFF` set a target on the one controller
+took about an hour, most of it spent on frames — the old code compared
+`baro.altitude` against a target derived from `altEst.z`, and those sit on
+different references.
+
+The interesting part is what happened when the new scenario ran.
+
+**First run of `takeoff`: climbs to 50 m against a 4 m command.**
+
+```
+  peak height during climb: 24.89 m
+  hold: mean 41.20 m (target 4.0 m, error +37.20 m), drift +17.86 m
+  FC target during hold: 5.02 m, spread 0.000 m
+```
+
+Note the last line: the *target* was rock steady at 5.02 m. So A2 was fixed —
+nothing was walking the setpoint any more — and the aircraft was simply not
+tracking it.
+
+**A wrong diagnosis, recorded because it was wrong.** The 10 Hz outer loop steps
+the velocity setpoint, and the D term was computed on the velocity *error*, so
+each step was differentiated across one 1 kHz tick and multiplied by the loop
+rate. That is a real bug (**A10**), it was fixed, and the fix made the scenario
+*worse* — 77 m instead of 41 m. Derivative kick was real but it was not what was
+driving the runaway.
+
+**The decisive experiment**, and it should have been the first thing tried rather
+than the third: run the identical flight with the D gain zeroed.
+
+```
+kd=0                 final z    5.17   mean  5.18   motor min 0.500 max 0.501
+kd=0.1 (default)     final z   23.69   mean 20.43   motor min 0.150 max 0.906
+```
+
+With D off, the takeoff is textbook — settles on target, motor pinned at exactly
+hover. With D on, the motor bangs between idle and full every tick. Ten seconds
+of evidence beat an hour of reasoning about the control law.
+
+**The cause was issue A5, which the register had filed as "low".** `_dt` was
+snapshotted once from `1/loopTimer.rate` — the loop's *nominal* period — while
+`AltitudeEstimator` advances `vz` over the interval that *actually* elapsed.
+`Kd * dvz / _dt` was therefore a ratio of two different clocks. The register's
+own wording was "fine while the loop rate is stable", which quietly assumes the
+loop rate *is* the tick interval. Nothing ever checked that.
+
+No unit test could have caught it: every test advanced the clock by exactly the
+nominal period, so the two clocks agreed by construction. The new
+`test_dt_follows_measured_interval` deliberately makes them disagree.
+
+**Why stick-driven hold never showed it.** With small errors the setpoint steps
+are small and the resulting kicks are symmetric — they average out, and `hold`
+measured 0.002 m RMS while this was live. A step command makes them one-sided.
+Every previous "altitude hold works" result was true and also concealed an
+unstable D term.
+
+**After the fix**, from the ground, armed, throttle idle, `MAV_CMD_NAV_TAKEOFF` 4 m:
+
+```
+=== takeoff ===
+  peak height during climb: 4.55 m (target 4.00 m)
+  hold: mean 4.00 m (target 4.00 m, error +0.00 m), drift -0.01 m, RMS 0.002 m
+
+=== takeoff_althold ===        <- the exact A2 trigger: FC_ALT_EN set beforehand
+  hold: mean 4.18 m (target 4.18 m, error -0.00 m), drift +0.00 m, RMS 0.001 m
+```
+
+14 % overshoot, zero steady-state error, and the two variants are
+indistinguishable — which is the point of the second one.
+
+**Reflection.** Three things worth carrying forward.
+
+First, *severity labels assigned without a measurement are guesses.* A5 sat at
+"low" for three weeks and was a stability bug the whole time.
+
+Second, *the bug in the seam again.* A1, A7, M1, M2, A8 and now A5 all lived
+between two components that were each individually defensible. Six for six. Unit
+tests keep not finding these because a unit test instantiates one side of the
+seam and mocks the other into agreement.
+
+Third, *cheap decisive experiments before expensive reasoning.* Zeroing one gain
+took 40 seconds and settled a question that two rounds of code reading had got
+wrong.
+
+Status: 7/7 SITL scenarios, 39 host unit tests, both now running in CI. Guided
+takeoff works closed-loop. Still nothing on real hardware, and still nothing that
+tests attitude or rate control.

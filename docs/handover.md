@@ -1,7 +1,9 @@
 # Handover — picking this up on a local machine
 
 **Written:** 2026-08-10, at the end of the cleanup session that produced commits
-`69fae8b`..`HEAD`.
+`69fae8b`..`bf92878`.
+**Updated:** 2026-08-29 — Phase 0 step 0.4 (A2, A3) and 0.6 (T3) closed; A5 and
+A10 found and fixed along the way. See §5 and §8, which are the parts that moved.
 **Audience:** the next agent (or human) continuing this work, on a local machine
 rather than in the cloud container.
 
@@ -115,35 +117,34 @@ the highest-value addition available right now.
 
 ## 5. Where to pick up
 
-Phase 0 of [`roadmap-autonomy.md`](roadmap-autonomy.md), step **0.4**.
+Phase 0 of [`roadmap-autonomy.md`](roadmap-autonomy.md), step **0.5**.
 
-**Next task: collapse the two altitude controllers (issue A2).**
+**Steps 0.4 and 0.6 are done** (2026-08-29). There is now one altitude controller:
+the guided-takeoff control law is deleted, and `MAV_CMD_NAV_TAKEOFF` sets a target
+on `AltController` (**A2**). `MODE_ALTITUDE_HOLD` is wired to an AUX switch and
+gated on estimator validity (**A3**). CI builds SITL and runs both suites (**T3**).
 
-There are currently two, on the same axis, with no arbitration:
-- `Control/AltController` — cascaded, writes `setpoint.rate[AXIS_THRUST]`.
-- `MavlinkManager::updateTakeoffControl()` (`MavlinkManager.cpp:444`) — its own
-  PI+D, writes throttle in **microseconds** into synthetic RC channels, which
-  re-enter at the top of the pipeline.
+Fixing those uncovered a stability bug that had been mislabelled: **A5**, filed
+"low", was the D term dividing a measured velocity change by a *nominal* loop
+period. It made every step command unstable — the first guided-takeoff scenario
+climbed past 100 m against a 4 m command. `dt` is now measured. Read the
+2026-08-29 entry in [`sitl-notebook.md`](sitl-notebook.md) before touching
+`AltController`; it records a wrong diagnosis as well as the right one.
 
-Enable `FC_ALT_EN` during a guided takeoff and they fight: the takeoff
-controller's throttle arrives as a stick input, which `altHoldLoop()` reads as a
-*climb-rate command*, while also overwriting the throttle the takeoff controller
-just set.
+**Next task: one parameter table (P1/P2).**
 
-Shape of the fix: delete the takeoff controller's control law entirely.
-`MAV_CMD_NAV_TAKEOFF` should set a target altitude on the one altitude
-controller. Sequencing belongs to a navigation state machine (Phase 4), so for
-now a minimal "climb to target, then hold" is enough.
+Alt-hold gains live on `BaroState`, are writable only over MAVLink, and are lost
+on every reboot. Three parameter systems (`ModelConfig`/CLI, MSP, MAVLink) each
+know a different subset. A single descriptor table backing all three is the
+Phase 0 exit criterion still outstanding.
 
-Then, in order: **A3** (wire `MODE_ALTITUDE_HOLD` so alt hold is reachable from
-an AUX switch, not only over MAVLink), **P1/P2** (one parameter table so gains
-persist — they are lost on every reboot today), **T3** (CI), **S1** (move the
-alt-hold gains off `BaroState`).
+Then, in order: **S1** (move the alt-hold gains off `BaroState` — largely
+subsumed by P1), **A9** (make `altEst.valid` fall when baro samples stop; every
+consumer already checks it, which is exactly why it must not lie), **S3**, and
+the **R** hygiene items.
 
-Add a scenario for each behavioural change. The rig found three bugs in its
-first hour; it is the cheapest verification in the project.
-
----
+Add a scenario for each behavioural change. The rig has now found seven real
+bugs; it remains the cheapest verification in the project.
 
 ## 6. Decisions still open
 
@@ -183,16 +184,24 @@ Beyond the landmine list in `CLAUDE.md`:
 
 ## 8. Verification status at handover
 
+Re-run 2026-08-29, in the cloud container:
+
 ```
 cmake --build build -j                    OK
-ctest --test-dir build                    3/3 suites, 36/36 tests
-python3 tools/sitl_scenario.py            5/5 scenarios
-  boot        nothing arms unbidden, motors idle
-  estimator   stationary drift < 0.001 m
-  arm         arms only on request
-  hold        6.80 m, drift 0.00 m, RMS 0.002 m, motor -> exactly hover
-  noise       15 cm baro noise, RMS 0.017 m
+ctest --test-dir build                    3/3 suites, 39/39 tests
+python3 tools/sitl_scenario.py            7/7 scenarios
+  boot            nothing arms unbidden, motors idle
+  estimator       stationary drift < 0.001 m
+  arm             arms only on request
+  hold            7.74 m, drift +0.05 m, RMS 0.011 m
+  noise           15 cm baro noise, RMS 0.013 m
+  takeoff         NAV_TAKEOFF 4 m -> 4.00 m, drift -0.01 m, RMS 0.002 m
+  takeoff_althold same with FC_ALT_EN preset (the A2 trigger), RMS 0.001 m
 ./build/espfc_sitl                        starts, binds UDP, creates MSP PTY
 pio run -e esp32                          NOT RUN — no PlatformIO in the container
 Gazebo stack                              NOT RUN — Gazebo not installed
 ```
+
+Unchanged since 2026-08-10 and still the two gaps that matter: **nothing has been
+compiled for ESP32 since this work began**, and **nothing has run against real
+physics**. Both need a local machine. §2 says what to check first.

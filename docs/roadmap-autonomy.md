@@ -4,8 +4,9 @@ The staged plan from "an FC with a shaky altitude hold" to "a quad that takes of
 holds position, flies to a waypoint and lands". Each phase has an **exit
 criterion** that is a measurement, not a feeling.
 
-Status: **Phase 0 in progress** (started 2026-08-10). Everything below Phase 0
-is a proposal open for discussion — see §Decisions.
+Status: **Phase 0 nearly complete** (started 2026-08-10; 0.4 and 0.6 closed
+2026-08-29). Only the parameter work (0.5) and the `BaroState` cleanup remain.
+Everything below Phase 0 is a proposal open for discussion — see §Decisions.
 
 ---
 
@@ -21,10 +22,10 @@ problems four more times.
 | 0.1 | **A1**, **A7** | ✅ done — standard specific force in firmware, SDF pose removed, convention pinned by tests. Uncovered A7: the estimate was dead in SITL entirely. |
 | 0.2 | **T1** | ✅ done — `tests/` under ctest, 32 tests, controllable clock. |
 | 0.3 | **S1**, **S2** | 🟡 partial — `AltitudeEstimator` extracted (S2 done, A6 done). The alt-hold *gains* are still on `BaroState` (S1 open). |
-| 0.4 | **A2**, **A3** | ⬜ next — one altitude controller. Delete `updateTakeoffControl()`'s control law; wire `MODE_ALTITUDE_HOLD` properly. |
+| 0.4 | **A2**, **A3** | ✅ done — one altitude controller. Takeoff's control law deleted; `MAV_CMD_NAV_TAKEOFF` now sets a target on `AltController`. `MODE_ALTITUDE_HOLD` wired to an AUX switch and gated on estimator validity. Uncovered **A5**/**A10**: the D term was unstable on any step command. |
 | — | **M1**, **M2**, **A8** | ✅ unplanned, found by the scenario runner: MAVLink v2 truncation rejected, SITL clock was a call counter, alt hold used the wrong throttle scale. All three had to be fixed before any closed-loop result meant anything. |
-| 0.5 | **P1**, **P2** | ⬜ Single parameter descriptor table backing `ModelConfig` + MAVLink + CLI. Gains persist. |
-| 0.6 | **T2**, **T3** | 🟡 partial — `tools/sitl_scenario.py` runs the SITL binary closed-loop headlessly, 5 scenarios green (T2 done). CI still does not build SITL or run either suite (T3). |
+| 0.5 | **P1**, **P2** | ⬜ next — single parameter descriptor table backing `ModelConfig` + MAVLink + CLI. Gains persist. |
+| 0.6 | **T2**, **T3** | ✅ done — `tools/sitl_scenario.py` runs the SITL binary closed-loop headlessly, 7 scenarios green (T2). `.github/workflows/sitl.yml` builds SITL and runs both suites on every push (T3). The Gazebo bridge is still not built in CI. |
 | 0.7 | **R1–R3** | 🟡 partial — `tools/` exists; the root Python scripts have not moved yet. |
 
 **Exit criterion:** `cmake --build build && ctest` green in CI; one altitude
@@ -40,7 +41,9 @@ manoeuvre perturbs altitude and a marginal altitude loop will be blamed for
 position-loop bugs.
 
 - Altitude estimator on the control tick, not the baro tick (**S2**, **A6**).
-- Measured `dt` in the controller (**A5**).
+- ~~Measured `dt` in the controller (**A5**)~~ — done early, in Phase 0: it turned
+  out to be a stability bug, not a refinement.
+- Estimator staleness: make `altEst.valid` fall when baro samples stop (**A9**).
 - Climb-rate limit, jerk limit, and a proper throttle-to-hover-thrust feedforward
   so the integrator is not doing the trim work alone (**A4**).
 - Land detector (low thrust + low velocity + low vibration for N ms).

@@ -53,7 +53,7 @@ keep-alive, attitude telemetry, and GCS arm/disarm commands.
 | `lib/Espfc/src/Mavlink/MavlinkProtocol.h/.cpp` | Message type definitions and constants for the MAVLink messages used (HEARTBEAT, HIL_SENSOR, HIL_ACTUATOR_CONTROLS, RC_CHANNELS_OVERRIDE, COMMAND_LONG, ATTITUDE, etc.) |
 | `lib/Espfc/src/Mavlink/MavlinkParser.h/.cpp` | Byte-level MAVLink frame parser (v1 and v2) |
 | `lib/Espfc/src/Mavlink/MavlinkCodec.h/.cpp` | Serialiser/deserialiser for each supported message type |
-| `lib/Espfc/src/Mavlink/MavlinkManager.h/.cpp` | High-level manager: processes incoming frames, drives telemetry output, handles takeoff state machine, exposes `process()` called from `SerialManager` |
+| `lib/Espfc/src/Mavlink/MavlinkManager.h/.cpp` | High-level manager: processes incoming frames, drives telemetry output, turns `MAV_CMD_NAV_TAKEOFF` into a target for the altitude controller, exposes `process()` called from `SerialManager` |
 | `lib/Espfc/src/Device/InputMavlink.h/.cpp` | `InputDevice` implementation that converts `MavlinkState::rc` channel data to the standard RC channel array consumed by `Input` |
 
 ### 1.4 UDP and PTY serial devices
@@ -89,7 +89,8 @@ Five new state structures were added:
 MavlinkHilSensorState  – mirrors a HIL_SENSOR message (accel, gyro, mag,
                           baro fields, validity flags, timestamps)
 MavlinkRcState         – mirrors an RC_CHANNELS_OVERRIDE message
-MavlinkTakeoffState    – state machine for autonomous guided takeoff
+MavlinkTakeoffState    – guided takeoff: a setpoint source for the altitude
+                         controller plus arrival detection, not a controller
 MavlinkState           – top-level MAVLink runtime state (hilMode flag,
                           commandArmSwitch latch, telemetry interval
                           counters, nested hil/rc/takeoff sub-states)
@@ -123,12 +124,35 @@ constexpr float ALT_DTERM_SCALE = 0.001f;  // throttle / (m/s)
 ```
 
 #### `lib/Espfc/src/Control/Controller.h` and `Controller.cpp`
-- New method `altHoldLoop()` declared and implemented.
-- Called every outer-loop tick.
-- When `MODE_ALTITUDE_HOLD` is active it runs a PID (using `outerPid[AXIS_THRUST]`) over the IIR-filtered baro altitude, with stick-based target adjustment (+/- 2 m/s climb rate, 5 % deadband) and a 0–50 m clamp on the hold target.
-- State is reset cleanly on disarm or mode deactivation to prevent integrator wind-up on re-arm.
+- New method `altHoldLoop()` declared and implemented, called every outer-loop tick.
+- It owns target management only; the control law lives in `Control::AltController`
+  (see below). Stick input adjusts the target at up to +/- 2 m/s with a 10 %
+  deadband, clamped to 0–50 m, in the pipeline's `[-1, +1]` throttle units.
+- Entered on `isModeActive(MODE_ALTITUDE_HOLD) || baro.altHoldEnabled` — an AUX
+  switch or a MAVLink `PARAM_SET`, neither overriding the other — and additionally
+  requires `altEst.valid`. Without a converged estimate the mode does not engage
+  and throttle stays with the stick.
+- State is reset cleanly on disarm or mode deactivation to prevent integrator
+  wind-up on re-arm.
+
+#### `lib/Espfc/src/Control/AltController.h` and `.cpp` (new)
+Cascaded altitude controller, entirely fork-side. Outer loop at 10 Hz turns
+altitude error into a velocity setpoint; inner loop on every tick turns velocity
+error into a throttle delta in `[-1, +1]`, clamped to +/- 0.8. `dt` is measured
+from `micros()` per tick and clamped, and the D term is taken on the measurement
+rather than the error — both of which are load-bearing for stability, not
+refinements (see issues **A5** and **A10**).
+
+#### `lib/Espfc/src/Control/AltitudeEstimator.h` and `.cpp` (new)
+Two-state complementary filter for height and climb rate, running on the control
+tick and correcting continuously against a zero-order-held baro sample. Replaces
+estimation that upstream does not have and that this fork previously embedded in
+`BaroSensor`.
 
 #### `lib/Espfc/src/Control/Actuator.cpp`
+`canActivateMode()` gains a `MODE_ALTITUDE_HOLD` case: the mode cannot be
+activated until `baro.present && altEst.valid`.
+
 MAVLink HIL arming bypass logic added to `updateArmingDisabled()`,
 `updateModeMask()`, and `canActivateMode()`:
 

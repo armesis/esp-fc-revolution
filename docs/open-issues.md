@@ -48,7 +48,7 @@ rotation about X was additionally inverting gyro Y and Z (the bridge passes
 `angular_velocity` through unmodified, `espfc_gz_bridge.cpp:607-609`). Needs a
 Gazebo run to confirm.
 
-### A2 · Two competing altitude controllers — **open** · high
+### A2 · Two competing altitude controllers — **resolved** 2026-08-29 · high
 `Control/AltController` (cascaded, writes `setpoint.rate[AXIS_THRUST]` as
 normalised throttle) and `MavlinkManager::updateTakeoffControl()`
 (`MavlinkManager.cpp:444`, PI+D, writes synthetic RC channel values in µs) both
@@ -59,19 +59,41 @@ If `FC_ALT_EN` is set while a guided takeoff is running, the takeoff controller'
 throttle enters as a stick input, which `altHoldLoop()` then reads as a *climb-rate
 command* — and also overwrites the throttle the takeoff controller just set.
 
-**Action:** delete the takeoff controller's control law. `MAV_CMD_NAV_TAKEOFF`
-should set a target altitude on the one altitude controller and let a navigation
-state machine own the sequencing.
+**Resolution:** the takeoff control law is deleted. `MAV_CMD_NAV_TAKEOFF` sets a
+target on `AltController` (in the estimator frame — the old code mixed
+`baro.altitude` and `altEst.z`, which sit on different references) and
+`updateTakeoff()` keeps only the parts that are not a control law: liveness
+checks, synthetic RC, and arrival detection. Its synthetic RC now holds throttle
+at centre, so nothing on that path expresses a thrust at all.
 
-### A3 · `MODE_ALTITUDE_HOLD` is declared but never used — **open** · medium
+Sequencing beyond "climb, then hold" is deliberately left to the Phase 4
+navigation state machine. Design spec:
+[`2026-08-29-single-altitude-controller-design.md`](design/specs/2026-08-29-single-altitude-controller-design.md).
+
+Regression: the `takeoff` and `takeoff_althold` scenarios. The second is the
+exact combination that triggered this issue and must stay indistinguishable from
+the first.
+
+### A3 · `MODE_ALTITUDE_HOLD` is declared but never used — **resolved** 2026-08-29 · medium
 The flight mode exists in `ModelConfig.h:97` and takes a slot in the mode mask,
 but nothing reads it. Altitude hold is actually gated by `baro.altHoldEnabled`,
 which is only writable via MAVLink `PARAM_SET`. So the feature cannot be bound to
 an AUX switch, cannot be entered from a real transmitter, and does not participate
 in `Actuator`'s mode-activation and arming logic.
 
-**Action:** wire the mode properly through `isModeActive(MODE_ALTITUDE_HOLD)` and
-make the MAVLink param a *secondary* way to set the same flag.
+**Resolution:** `altHoldLoop()` enters on `isModeActive(MODE_ALTITUDE_HOLD) ||
+baro.altHoldEnabled`. The two are OR'd rather than one overriding the other, so a
+pilot's switch works with no GCS attached and a guided takeoff works on an
+airframe with no spare AUX channel.
+
+`Actuator::canActivateMode()` now blocks the mode until `altEst.valid`, so it
+participates in mode-activation logic like every other mode. Because a MAVLink
+`PARAM_SET` bypasses `Actuator` entirely, `altHoldLoop()` checks validity again
+for that path.
+
+⚠️ The SITL default AUX mapping (`Model.h`) still binds only `MODE_ARMED`,
+`MODE_ANGLE` and `MODE_AIRMODE` to AUX1, so the switch path is not exercised by
+any scenario. It needs a bench or Gazebo check before it is trusted.
 
 ### A7 · The vertical velocity estimate was dead in SITL — **resolved** 2026-08-10 · high
 Found while investigating A1, and the real cause of the alt-hold misbehaviour
@@ -123,17 +145,61 @@ exactly hover thrust.
 Note this is why the `0..1` claim in the CLAUDE.md landmine list was wrong; it
 has been corrected.
 
+### A9 · `altEst.valid` latches true and never falls — **open** · medium
+`AltitudeEstimator` sets `valid` once the ground reference converges and never
+clears it. There is therefore no way for a consumer to tell a live estimate from
+one whose barometer stopped producing samples ten seconds ago — `_baroHeld` simply
+goes stale and the filter integrates accelerometer bias against a frozen
+reference.
+
+Everything that consumes `z`/`vz` checks `valid` as instructed, which makes this
+worse, not better: the check reads as a liveness guarantee and is not one.
+
+**Action:** fall back to invalid when `baro.sampleCount` has not advanced for N
+sample periods, and give the alt-hold path a defined behaviour on that transition
+(rule 7). Phase 1 work; the fallback of "disable, return throttle to the stick"
+already exists in `stopTakeoff()` and `altHoldLoop()`.
+
+### A10 · Derivative kick on the velocity setpoint — **resolved** 2026-08-29 · medium
+Found while fixing **A5**, and independent of it. The inner loop's D term was
+computed on the velocity *error*. The outer loop steps `_vzSp` at 10 Hz, and
+differentiating a step across one 1–4 kHz tick multiplies it by the loop rate:
+with `altKdVz = 0.1` at 1 kHz, a 0.01 m/s setpoint step alone produces a 1.0
+throttle command, past the 0.8 authority clamp.
+
+**Resolution:** derivative on measurement — `-Kd * d(vz)/dt` — so a setpoint step
+contributes nothing to D. Pinned by `test_no_derivative_kick_on_setpoint_step`,
+with `test_derivative_opposes_acceleration` to keep the term doing its job.
+
 ### A4 · `AltController` outer loop is P-only with no feedforward — **open** · low
 Acceptable for a first cut, but it means steady-state altitude error is rejected
 only by the inner loop's integrator, which is also carrying the hover-throttle
 trim. Expect slow settling. Revisit once A1/A2 are resolved and it can actually
 be measured.
 
-### A5 · `AltController::_dt` is captured once at `init()` — **open** · low
-`AltController::init()` snapshots `1/loopTimer.rate`. The inner loop's D-term and
-integrator use that fixed value rather than measured elapsed time. Fine while the
-loop rate is stable; wrong if a tick is missed, and jitter goes straight into the
-D-term. Prefer measured `dt` with a clamp.
+### A5 · `AltController::_dt` is captured once at `init()` — **resolved** 2026-08-29 · filed low, was actually high
+`AltController::init()` snapshotted `1/loopTimer.rate`. The inner loop's D-term
+and integrator used that fixed value rather than measured elapsed time.
+
+**This was filed as low severity and that was wrong.** `AltitudeEstimator`
+advances `vz` over the interval that actually elapsed, so `Kd * dvz / _dt` was a
+ratio of two different clocks. In SITL the mismatch is large enough that the D
+term alone drives the output to opposite authority clamps on successive ticks:
+the first guided-takeoff scenario climbed past 100 m against a 4 m command,
+bang-banging between full throttle and idle the whole way. Setting `ALT_KD_VZ` to
+0 made the identical flight settle exactly on target with the motor at hover,
+which is what identified the term.
+
+Stick-driven altitude hold never exposed it: its errors stay small, the resulting
+kicks are symmetric, and they average out. A step command makes them one-sided.
+
+**Resolution:** `dt` is measured from `micros()` each tick and clamped to
+[0.1 ms, 20 ms], the same bounds `AltitudeEstimator` uses. Pinned by
+`test_dt_follows_measured_interval`.
+
+**Lesson worth keeping:** "fine while the loop rate is stable" assumed the loop
+rate *is* the tick interval. Nothing checked that, and no test could have caught
+it, because every unit test advanced the clock by exactly the nominal period.
 
 ### A6 · No `dt` guard on the vzEst complementary filter — **resolved** 2026-08-10
 `AltitudeEstimator` measures elapsed time from `micros()` and clamps it to
@@ -311,10 +377,18 @@ four motor commands averaged into one collective thrust. It says nothing about
 attitude or rate control. A Gazebo-based scenario is still needed for that, and
 Gazebo is not available in the development container.
 
-### T3 · CI does not build SITL — **open** · medium
+### T3 · CI does not build SITL — **resolved** 2026-08-29 · medium
 `.github/workflows/platformio.yml` builds embedded targets only. The CMake/SITL
-path — the one all current development uses — is unverified in CI, as is the
+path — the one all current development uses — was unverified in CI, as was the
 Gazebo bridge.
+
+**Resolution:** `.github/workflows/sitl.yml` configures and builds SITL, runs
+`ctest`, and runs the closed-loop scenarios, on every push and pull request. Kept
+separate from upstream's workflow so the upstream diff stays surgical.
+
+⚠️ Still not covered: the Gazebo bridge, which needs `gz-transport13` on the
+runner. Left out deliberately rather than installed for every push — revisit if
+the bridge starts changing often.
 
 ---
 
